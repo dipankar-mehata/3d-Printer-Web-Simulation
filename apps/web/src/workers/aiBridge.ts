@@ -40,11 +40,12 @@ export class AiWorkerBridge {
       }
     };
 
+    const base = import.meta.env?.BASE_URL ?? '/';
     this.worker.postMessage({
       type: 'AI_INIT',
       requestId: 'ai-init',
-      indexUrl: '/kb/kb-index.orama.json',
-      centroidsUrl: '/kb/kb-centroids.json',
+      indexUrl: `${base}kb/kb-index.orama.json`,
+      centroidsUrl: `${base}kb/kb-centroids.json`,
     } satisfies AiRequest);
   }
 

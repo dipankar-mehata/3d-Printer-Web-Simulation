@@ -49,6 +49,7 @@ function stripOversizedAsyncifyWasmPlugin(): Plugin {
 }
 
 export default defineConfig({
+  base: process.env.VITE_BASE_PATH || '/',
   plugins: [react(), tailwindcss(), crossOriginIsolationPlugin(), stripOversizedAsyncifyWasmPlugin()],
   server: {
     headers: COOP_COEP_HEADERS,

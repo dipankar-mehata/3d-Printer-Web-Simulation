@@ -34,29 +34,31 @@ export interface SampleModelDescriptor {
   description: string;
 }
 
+const BASE_URL = import.meta.env?.BASE_URL ?? '/';
+
 export const SAMPLE_MODELS: SampleModelDescriptor[] = [
   {
     id: 'calibration-cube',
     name: 'Calibration Cube (20 mm)',
-    url: '/assets/sample-models/calibration-cube.stl',
+    url: `${BASE_URL}assets/sample-models/calibration-cube.stl`,
     description: '20x20x20 mm dimensional calibration cube with recessed top pocket.',
   },
   {
     id: 'overhang-test',
     name: 'Overhang Bridge & Angle Test',
-    url: '/assets/sample-models/overhang-test.stl',
+    url: `${BASE_URL}assets/sample-models/overhang-test.stl`,
     description: '45°/60° wings + horizontal bridge cantilever for organic tree support testing.',
   },
   {
     id: 'stringing-towers',
     name: 'Dual-Tower Retraction Test',
-    url: '/assets/sample-models/stringing-towers.stl',
+    url: `${BASE_URL}assets/sample-models/stringing-towers.stl`,
     description: 'Twin 38 mm towers separated by a 30 mm travel gap for oozing/retraction tuning.',
   },
   {
     id: 'benchy-mini',
     name: 'Mini Tug Hull Benchmark',
-    url: '/assets/sample-models/benchy-mini.stl',
+    url: `${BASE_URL}assets/sample-models/benchy-mini.stl`,
     description: 'Sloped bow, cabin overhang, and smokestack benchmark part.',
   },
 ];

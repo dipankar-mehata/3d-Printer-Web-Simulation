@@ -36,6 +36,8 @@ jobs:
         run: npm ci
 
       - name: Build WASM & Web App
+        env:
+          VITE_BASE_PATH: /3d-Printer-Web-Simulation/
         run: npm run build:wasm && npm run build
 
       - name: Upload Pages artifact

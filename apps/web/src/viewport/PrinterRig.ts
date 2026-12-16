@@ -1056,7 +1056,7 @@ function bindNodesFromScene(root: THREE.Group): PrinterRigNodes | null {
 }
 
 export async function loadPrinterRig(
-  glbUrl = '/assets/printer/fdm_printer.glb',
+  glbUrl = `${import.meta.env?.BASE_URL ?? '/'}assets/printer/fdm_printer.glb`,
 ): Promise<{ nodes: PrinterRigNodes; source: 'glb' | 'procedural' }> {
   try {
     const loader = new GLTFLoader();

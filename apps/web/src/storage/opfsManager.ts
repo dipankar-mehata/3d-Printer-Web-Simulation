@@ -91,10 +91,11 @@ export async function inspectLocalStorageInventory(verifyStaticAssets = false): 
 
   const verifiedAssets: StorageInventory['verifiedAssets'] = [];
   if (verifyStaticAssets && typeof fetch !== 'undefined') {
+    const base = import.meta.env?.BASE_URL ?? '/';
     for (const assetPath of [
-      '/kb/kb-centroids.json',
-      '/kb/kb-index.orama.json',
-      '/assets/printer/fdm_printer.glb',
+      `${base}kb/kb-centroids.json`,
+      `${base}kb/kb-index.orama.json`,
+      `${base}assets/printer/fdm_printer.glb`,
     ]) {
       try {
         const res = await fetch(assetPath);
