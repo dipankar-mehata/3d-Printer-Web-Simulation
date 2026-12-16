@@ -6,7 +6,6 @@ import {
   type FeatureTypeValue,
   type FilamentFinish,
   type GcodeDialect,
-  type BedAdhesionType,
   type BedCornerOffsets,
   type CameraPreset,
   type DiagnosticEvent,
@@ -25,7 +24,32 @@ import {
   type SanitizedLabTelemetry,
 } from '@lab/protocol';
 
+import {
+  applyBooleanBakeAsync,
+  buildParametricShapeStl,
+  createDefaultCustomObject,
+  type BooleanOperationType,
+  type CustomObjectItem,
+  type CustomObjectRole,
+  type CustomShapeKind,
+  type LegacyCreatorShapeParams,
+} from '../viewport/ParametricModelCreator';
+
 export type TransformMode = 'translate' | 'rotate' | 'scale';
+export type ViewportLayoutMode = 'split' | 'max-model' | 'max-printer';
+export type ModelSourceMode = 'default' | 'create' | 'import';
+export type CreatorShapeKind = LegacyCreatorShapeParams['kind'];
+export type CreatorShapeParams = LegacyCreatorShapeParams;
+export type { CustomObjectItem, CustomObjectRole, CustomShapeKind, BooleanOperationType };
+
+export interface PrintAnalytics {
+  qualityScore: number;
+  qualityGrade: 'A' | 'B' | 'C' | 'D' | 'F';
+  strengthLabel: 'Low' | 'Medium' | 'High' | 'Engineering';
+  strengthScore: number;
+  realPrintTimeSec: number;
+  insights: string[];
+}
 
 export interface SampleModelDescriptor {
   id: string;
@@ -79,7 +103,6 @@ export interface VisibilityFilters {
   perimeters: boolean;
   infill: boolean;
   supports: boolean;
-  travel: boolean;
   overhangs: boolean;
 }
 
@@ -214,6 +237,9 @@ export interface TransientTelemetry {
   stringingSeverity: number;
   sagSeverity: number;
   adhesionRisk: number;
+  meltSeverity: number;
+  partTempC: number;
+  heatBuildupSeverity: number;
   endstopFlags: number;
   bedMeshReady: boolean;
   bedMeshOffsets: Float32Array;
@@ -257,6 +283,9 @@ export const transientTelemetry: TransientTelemetry = {
   stringingSeverity: 0,
   sagSeverity: 0,
   adhesionRisk: 0,
+  meltSeverity: 0,
+  partTempC: 24,
+  heatBuildupSeverity: 0,
   endstopFlags: 0,
   bedMeshReady: false,
   bedMeshOffsets: new Float32Array(25),
@@ -288,6 +317,14 @@ export interface ViewportActions {
   resetScene: () => void;
   startSlice: () => void;
   runCalibration: (mode: 'home' | 'g29_probe' | 'manual_level') => void;
+  sendLiveControls: (ctrl: {
+    nozzleTempTarget?: number;
+    bedTempTarget?: number;
+    fanPercent?: number;
+    flowRatePercent?: number;
+  }) => void;
+  runExtrudeAction: (action: 'load' | 'unload' | 'extrude' | 'retract', amountMm?: number) => void;
+  sendGcodeToPrinter: () => void;
   setPlayback: (playing: boolean, speedMultiplier?: number) => void;
   scrubLayer: (layerIdx: number) => void;
   cleanupSupports: () => void;
@@ -302,6 +339,32 @@ export interface LabStoreState {
   rightDrawerOpen: boolean;
   chatDrawerOpen: boolean;
   storageModalOpen: boolean;
+  viewportLayout: ViewportLayoutMode;
+  pipCollapsed: boolean;
+  activeMainView: 'studio' | 'finish';
+  modelSourceMode: ModelSourceMode;
+  creatorShape: CreatorShapeParams;
+  customObjects: CustomObjectItem[];
+  selectedObjectId: string | null;
+  creatorHistoryPast: CustomObjectItem[][];
+  creatorHistoryFuture: CustomObjectItem[][];
+  creatorAssemblyVersion: number;
+  creatorRotateSnap15: boolean;
+  creatorGridSnapMm: 0 | 1 | 5;
+  creatorUniformScale: boolean;
+  previewLayer: number;
+  tutorialOpen: boolean;
+  tutorialStep: number;
+  paperTestSuccessAt: number | null;
+  filamentLoaded: boolean;
+  meltSeverity: number;
+  maxMeltSeverityRecorded: number;
+  partTempC: number;
+  heatBuildupSeverity: number;
+  maxHeatBuildupRecorded: number;
+  endAnalysisFloating: boolean;
+  gcodeTransmittedAt: number | null;
+  sentSliceSignature: string;
   crossOriginIsolated: boolean;
   rendererBackend: 'initializing' | 'webgpu' | 'webgl2';
   fps: number;
@@ -326,6 +389,8 @@ export interface LabStoreState {
 
   slicingStatus: 'idle' | 'slicing' | 'ready' | 'error';
   slicingProgress: number;
+  slicingStageLabel: string | null;
+  autoScaleNotice: string | null;
   slicingError: string | null;
   slicedGcode: string;
 
@@ -387,8 +452,42 @@ export interface LabStoreState {
   setSlicerParam: <K extends keyof SlicerParams>(key: K, value: SlicerParams[K]) => void;
   setPolymer: (polymer: PolymerId) => void;
   setInfillPattern: (pattern: InfillPattern) => void;
-  setAdhesionType: (adhesion: BedAdhesionType) => void;
   setMachineConfig: (patch: Partial<MachineConfig>) => void;
+  setViewportLayout: (layout: ViewportLayoutMode) => void;
+  setPipCollapsed: (collapsed: boolean) => void;
+  setActiveMainView: (view: 'studio' | 'finish') => void;
+  setEndAnalysisFloating: (floating: boolean) => void;
+  dismissEndAnalysis: () => void;
+  setModelSourceMode: (mode: ModelSourceMode) => void;
+  setCreatorShape: (patch: Partial<CreatorShapeParams>) => void;
+  addCustomObject: (kind: CustomShapeKind, role?: CustomObjectRole) => void;
+  updateCustomObject: (
+    id: string,
+    patch: Partial<CustomObjectItem>,
+    recordHistory?: boolean,
+  ) => void;
+  selectCustomObject: (id: string | null) => void;
+  duplicateCustomObject: (id: string) => void;
+  deleteCustomObject: (id: string) => void;
+  dropCustomObjectToBed: (id: string) => void;
+  centerCustomObjectOnBed: (id: string) => void;
+  mirrorCustomObject: (id: string, axis: 'x' | 'y' | 'z') => void;
+  alignCustomObject: (id: string, mode: 'center-x' | 'center-y' | 'bed-z') => void;
+  undoCreator: () => void;
+  redoCreator: () => void;
+  bakeCustomBoolean: (op: BooleanOperationType) => Promise<boolean>;
+  setCreatorSnap: (patch: {
+    creatorRotateSnap15?: boolean;
+    creatorGridSnapMm?: 0 | 1 | 5;
+    creatorUniformScale?: boolean;
+  }) => void;
+  setPreviewLayer: (layer: number) => void;
+  startTutorial: () => void;
+  setTutorialStep: (step: number) => void;
+  closeTutorial: (markCompleted?: boolean) => void;
+  triggerPaperTestSuccess: () => void;
+  setFilamentLoaded: (loaded: boolean) => void;
+  markGcodeTransmitted: () => void;
   setBedCornerOffset: (corner: keyof BedCornerOffsets, value: number) => void;
   stepZOffset: (deltaMm: number) => void;
   setManualNozzlePose: (pose: [number, number, number]) => void;
@@ -411,6 +510,8 @@ export interface LabStoreState {
   setSlicingState: (patch: {
     slicingStatus?: 'idle' | 'slicing' | 'ready' | 'error';
     slicingProgress?: number;
+    slicingStageLabel?: string | null;
+    autoScaleNotice?: string | null;
     slicingError?: string | null;
     slicedGcode?: string;
     totalLayers?: number;
@@ -428,11 +529,59 @@ export interface LabStoreState {
   resetSession: () => void;
 }
 
+export function getLiveSliceSignature(state: {
+  model: LoadedModelMetadata | null;
+  creatorAssemblyVersion: number;
+  modelSourceMode: ModelSourceMode;
+  transform: ModelTransform;
+  slicer: SlicerParams;
+  machine: MachineConfig;
+}): string {
+  const s = state.slicer;
+  const t = state.transform;
+  const srcKey =
+    state.modelSourceMode === 'create' ? `c${state.creatorAssemblyVersion}` : (state.model?.id ?? 'none');
+  return [
+    srcKey,
+    s.polymer,
+    s.layerHeightMm.toFixed(3),
+    s.wallCount,
+    s.infillPattern,
+    s.infillDensityPercent,
+    s.infillAngleDeg,
+    s.supportsEnabled ? s.supportStyle : 'off',
+    s.supportDensityPercent,
+    s.overhangThresholdDeg,
+    s.printSpeedMmS,
+    s.retractionDistanceMm,
+    state.machine.autoBedLevelingEnabled ? 1 : 0,
+    t.positionMm.map((n) => n.toFixed(1)).join(','),
+    t.rotationDeg.map((n) => n.toFixed(1)).join(','),
+    t.scale.map((n) => n.toFixed(2)).join(','),
+  ].join('|');
+}
+
 const DEFAULT_TRANSFORM: ModelTransform = {
   positionMm: [110, 110, 0],
   rotationDeg: [0, 0, 0],
   scale: [1, 1, 1],
 };
+
+const INITIAL_CUSTOM_BOX: CustomObjectItem = {
+  ...createDefaultCustomObject('box', 1, 'solid'),
+  id: 'obj-initial-1',
+  name: 'Box 1',
+  positionMm: [0, 0, 0],
+};
+
+function cloneObjectsList(list: CustomObjectItem[]): CustomObjectItem[] {
+  return list.map((o) => ({
+    ...o,
+    positionMm: [...o.positionMm],
+    rotationDeg: [...o.rotationDeg],
+    scale: [...o.scale],
+  }));
+}
 
 export const useLabStore = create<LabStoreState>((set, get) => ({
   activeLab: 'sandbox',
@@ -458,9 +607,41 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
     perimeters: true,
     infill: true,
     supports: true,
-    travel: false,
     overhangs: false,
   },
+  viewportLayout: 'split',
+  pipCollapsed: false,
+  activeMainView: 'studio',
+  modelSourceMode: 'default',
+  creatorShape: {
+    kind: 'cube',
+    widthMm: 28,
+    depthMm: 28,
+    heightMm: 22,
+    wallThicknessMm: 3,
+  },
+  customObjects: [INITIAL_CUSTOM_BOX],
+  selectedObjectId: INITIAL_CUSTOM_BOX.id,
+  creatorHistoryPast: [],
+  creatorHistoryFuture: [],
+  creatorAssemblyVersion: 1,
+  creatorRotateSnap15: false,
+  creatorGridSnapMm: 0,
+  creatorUniformScale: true,
+  previewLayer: 999,
+  tutorialOpen:
+    typeof window !== 'undefined' && window.localStorage?.getItem('vlab_tutorial_completed') !== 'true',
+  tutorialStep: 0,
+  paperTestSuccessAt: null,
+  filamentLoaded: true,
+  meltSeverity: 0,
+  maxMeltSeverityRecorded: 0,
+  partTempC: 24,
+  heatBuildupSeverity: 0,
+  maxHeatBuildupRecorded: 0,
+  endAnalysisFloating: false,
+  gcodeTransmittedAt: null,
+  sentSliceSignature: '',
   ghostReferenceEnabled: false,
   overhangInspecting: false,
 
@@ -472,6 +653,8 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
 
   slicingStatus: 'idle',
   slicingProgress: 0,
+  slicingStageLabel: null,
+  autoScaleNotice: null,
   slicingError: null,
   slicedGcode: '',
 
@@ -484,9 +667,9 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
   estimatedFilamentMm: 0,
   estimatedFilamentGrams: 0,
   nozzlePoseMm: [110, 110, 15],
-  nozzleTempActual: 22,
+  nozzleTempActual: 24,
   nozzleTempTarget: 0,
-  bedTempActual: 22,
+  bedTempActual: 24,
   bedTempTarget: 0,
   fanRpm: 0,
   volumetricFlowMm3S: 0,
@@ -527,11 +710,272 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
         window.localStorage?.setItem('lab-theme-mode', next);
       }
       if (typeof document !== 'undefined') {
+        document.documentElement.dataset.theme = next;
         document.documentElement.classList.toggle('dark', next === 'dark');
         document.documentElement.classList.toggle('light', next === 'light');
       }
       return { themeMode: next };
     }),
+  setViewportLayout: (viewportLayout) =>
+    set({
+      viewportLayout,
+      pipCollapsed: false,
+      activeMainView: 'studio',
+      endAnalysisFloating: false,
+    }),
+  setPipCollapsed: (pipCollapsed) => set({ pipCollapsed }),
+  setActiveMainView: (activeMainView) =>
+    set((state) => ({
+      activeMainView,
+      endAnalysisFloating: activeMainView === 'finish' ? state.endAnalysisFloating : false,
+      ...(activeMainView === 'finish' &&
+      typeof window !== 'undefined' &&
+      window.innerWidth < 1024
+        ? { rightDrawerOpen: false, chatDrawerOpen: false }
+        : {}),
+    })),
+  setEndAnalysisFloating: (endAnalysisFloating) => set({ endAnalysisFloating }),
+  dismissEndAnalysis: () => set({ activeMainView: 'studio', endAnalysisFloating: false }),
+  setModelSourceMode: (modelSourceMode) =>
+    set({ modelSourceMode, activeMainView: 'studio', endAnalysisFloating: false }),
+  setCreatorShape: (patch) =>
+    set((state) => {
+      const nextLegacy = { ...state.creatorShape, ...patch };
+      const targetId = state.selectedObjectId ?? state.customObjects[0]?.id;
+      const mappedKind: CustomShapeKind | undefined = patch.kind
+        ? patch.kind === 'cube'
+          ? 'box'
+          : patch.kind === 'bracket'
+            ? 'arch'
+            : patch.kind
+        : undefined;
+      if (!targetId) return { creatorShape: nextLegacy };
+      const past = [...state.creatorHistoryPast, cloneObjectsList(state.customObjects)].slice(-30);
+      return {
+        creatorShape: nextLegacy,
+        creatorHistoryPast: past,
+        creatorHistoryFuture: [],
+        creatorAssemblyVersion: state.creatorAssemblyVersion + 1,
+        customObjects: state.customObjects.map((o) =>
+          o.id === targetId
+            ? {
+                ...o,
+                ...(mappedKind ? { kind: mappedKind } : {}),
+                ...(patch.widthMm !== undefined ? { widthMm: patch.widthMm } : {}),
+                ...(patch.depthMm !== undefined ? { depthMm: patch.depthMm } : {}),
+                ...(patch.heightMm !== undefined ? { heightMm: patch.heightMm } : {}),
+                ...(patch.wallThicknessMm !== undefined ? { wallThicknessMm: patch.wallThicknessMm } : {}),
+              }
+            : o,
+        ),
+      };
+    }),
+  addCustomObject: (kind, role = 'solid') =>
+    set((state) => {
+      const past = [...state.creatorHistoryPast, cloneObjectsList(state.customObjects)].slice(-30);
+      const nextObj = createDefaultCustomObject(kind, state.customObjects.length + 1, role);
+      return {
+        creatorHistoryPast: past,
+        creatorHistoryFuture: [],
+        creatorAssemblyVersion: state.creatorAssemblyVersion + 1,
+        customObjects: [...state.customObjects, nextObj],
+        selectedObjectId: nextObj.id,
+      };
+    }),
+  updateCustomObject: (id, patch, recordHistory = false) =>
+    set((state) => {
+      const past = recordHistory
+        ? [...state.creatorHistoryPast, cloneObjectsList(state.customObjects)].slice(-30)
+        : state.creatorHistoryPast;
+      return {
+        creatorHistoryPast: past,
+        creatorHistoryFuture: recordHistory ? [] : state.creatorHistoryFuture,
+        creatorAssemblyVersion: state.creatorAssemblyVersion + 1,
+        customObjects: state.customObjects.map((o) => {
+          if (o.id !== id) return o;
+          if (o.locked && patch.locked === undefined && patch.visible === undefined) return o;
+          return { ...o, ...patch };
+        }),
+      };
+    }),
+  selectCustomObject: (selectedObjectId) => set({ selectedObjectId }),
+  duplicateCustomObject: (id) =>
+    set((state) => {
+      const src = state.customObjects.find((o) => o.id === id);
+      if (!src) return state;
+      const past = [...state.creatorHistoryPast, cloneObjectsList(state.customObjects)].slice(-30);
+      const copy: CustomObjectItem = {
+        ...src,
+        id: `obj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: `${src.name} Copy`,
+        locked: false,
+        positionMm: [src.positionMm[0] + 12, src.positionMm[1] + 6, src.positionMm[2]],
+        rotationDeg: [...src.rotationDeg],
+        scale: [...src.scale],
+      };
+      return {
+        creatorHistoryPast: past,
+        creatorHistoryFuture: [],
+        creatorAssemblyVersion: state.creatorAssemblyVersion + 1,
+        customObjects: [...state.customObjects, copy],
+        selectedObjectId: copy.id,
+      };
+    }),
+  deleteCustomObject: (id) =>
+    set((state) => {
+      const remaining = state.customObjects.filter((o) => o.id !== id);
+      const past = [...state.creatorHistoryPast, cloneObjectsList(state.customObjects)].slice(-30);
+      const fallback = remaining.length > 0 ? remaining : [createDefaultCustomObject('box', 1, 'solid')];
+      return {
+        creatorHistoryPast: past,
+        creatorHistoryFuture: [],
+        creatorAssemblyVersion: state.creatorAssemblyVersion + 1,
+        customObjects: fallback,
+        selectedObjectId:
+          state.selectedObjectId === id ? (fallback[0]?.id ?? null) : state.selectedObjectId,
+      };
+    }),
+  dropCustomObjectToBed: (id) =>
+    set((state) => {
+      const past = [...state.creatorHistoryPast, cloneObjectsList(state.customObjects)].slice(-30);
+      return {
+        creatorHistoryPast: past,
+        creatorHistoryFuture: [],
+        creatorAssemblyVersion: state.creatorAssemblyVersion + 1,
+        customObjects: state.customObjects.map((o) =>
+          o.id === id && !o.locked
+            ? { ...o, positionMm: [o.positionMm[0], o.positionMm[1], 0] }
+            : o,
+        ),
+      };
+    }),
+  centerCustomObjectOnBed: (id) =>
+    set((state) => {
+      const past = [...state.creatorHistoryPast, cloneObjectsList(state.customObjects)].slice(-30);
+      return {
+        creatorHistoryPast: past,
+        creatorHistoryFuture: [],
+        creatorAssemblyVersion: state.creatorAssemblyVersion + 1,
+        customObjects: state.customObjects.map((o) =>
+          o.id === id && !o.locked
+            ? { ...o, positionMm: [0, 0, o.positionMm[2]] }
+            : o,
+        ),
+      };
+    }),
+  mirrorCustomObject: (id, axis) =>
+    set((state) => {
+      const past = [...state.creatorHistoryPast, cloneObjectsList(state.customObjects)].slice(-30);
+      return {
+        creatorHistoryPast: past,
+        creatorHistoryFuture: [],
+        creatorAssemblyVersion: state.creatorAssemblyVersion + 1,
+        customObjects: state.customObjects.map((o) => {
+          if (o.id !== id || o.locked) return o;
+          const pos: [number, number, number] = [...o.positionMm];
+          const rot: [number, number, number] = [...o.rotationDeg];
+          if (axis === 'x') {
+            pos[0] = -pos[0];
+            rot[2] = -rot[2];
+          } else if (axis === 'y') {
+            pos[1] = -pos[1];
+            rot[0] = -rot[0];
+          } else {
+            rot[1] = (rot[1] + 180) % 360;
+          }
+          return { ...o, positionMm: pos, rotationDeg: rot };
+        }),
+      };
+    }),
+  alignCustomObject: (id, mode) =>
+    set((state) => {
+      const past = [...state.creatorHistoryPast, cloneObjectsList(state.customObjects)].slice(-30);
+      return {
+        creatorHistoryPast: past,
+        creatorHistoryFuture: [],
+        creatorAssemblyVersion: state.creatorAssemblyVersion + 1,
+        customObjects: state.customObjects.map((o) => {
+          if (o.id !== id || o.locked) return o;
+          const pos: [number, number, number] = [...o.positionMm];
+          if (mode === 'center-x') pos[0] = 0;
+          else if (mode === 'center-y') pos[1] = 0;
+          else pos[2] = 0;
+          return { ...o, positionMm: pos };
+        }),
+      };
+    }),
+  undoCreator: () =>
+    set((state) => {
+      if (state.creatorHistoryPast.length === 0) return state;
+      const prev = state.creatorHistoryPast[state.creatorHistoryPast.length - 1]!;
+      const past = state.creatorHistoryPast.slice(0, -1);
+      const future = [cloneObjectsList(state.customObjects), ...state.creatorHistoryFuture].slice(0, 30);
+      return {
+        customObjects: prev,
+        creatorHistoryPast: past,
+        creatorHistoryFuture: future,
+        creatorAssemblyVersion: state.creatorAssemblyVersion + 1,
+        selectedObjectId: prev.some((o) => o.id === state.selectedObjectId)
+          ? state.selectedObjectId
+          : (prev[0]?.id ?? null),
+      };
+    }),
+  redoCreator: () =>
+    set((state) => {
+      if (state.creatorHistoryFuture.length === 0) return state;
+      const next = state.creatorHistoryFuture[0]!;
+      const future = state.creatorHistoryFuture.slice(1);
+      const past = [...state.creatorHistoryPast, cloneObjectsList(state.customObjects)].slice(-30);
+      return {
+        customObjects: next,
+        creatorHistoryPast: past,
+        creatorHistoryFuture: future,
+        creatorAssemblyVersion: state.creatorAssemblyVersion + 1,
+        selectedObjectId: next.some((o) => o.id === state.selectedObjectId)
+          ? state.selectedObjectId
+          : (next[0]?.id ?? null),
+      };
+    }),
+  bakeCustomBoolean: async (op) => {
+    const st = get();
+    const baked = await applyBooleanBakeAsync(st.customObjects, st.selectedObjectId, op);
+    if (!baked) return false;
+    set((state) => {
+      const past = [...state.creatorHistoryPast, cloneObjectsList(state.customObjects)].slice(-30);
+      const hiddenInputs = state.customObjects.map((o) => (o.visible ? { ...o, visible: false } : o));
+      return {
+        creatorHistoryPast: past,
+        creatorHistoryFuture: [],
+        creatorAssemblyVersion: state.creatorAssemblyVersion + 1,
+        customObjects: [...hiddenInputs, baked],
+        selectedObjectId: baked.id,
+      };
+    });
+    return true;
+  },
+  setCreatorSnap: (patch) => set(patch),
+  setPreviewLayer: (previewLayer) => set({ previewLayer }),
+  startTutorial: () =>
+    set({
+      tutorialOpen: true,
+      tutorialStep: 0,
+      activeMainView: 'studio',
+      endAnalysisFloating: false,
+    }),
+  setTutorialStep: (tutorialStep) => set({ tutorialStep }),
+  closeTutorial: (markCompleted = true) => {
+    if (markCompleted && typeof window !== 'undefined') {
+      window.localStorage?.setItem('vlab_tutorial_completed', 'true');
+    }
+    set({ tutorialOpen: false });
+  },
+  triggerPaperTestSuccess: () => set({ paperTestSuccessAt: Date.now() }),
+  setFilamentLoaded: (filamentLoaded) => set({ filamentLoaded }),
+  markGcodeTransmitted: () =>
+    set((state) => ({
+      gcodeTransmittedAt: Date.now(),
+      sentSliceSignature: getLiveSliceSignature(state),
+    })),
 
   setActiveLab: (lab) => {
     const def = LAB_DEFINITIONS[lab];
@@ -601,6 +1045,13 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
       customGcodeOutOfBounds: false,
       postPrintStage: 'none',
       hasPrintableSupports: false,
+      activeMainView: 'studio',
+      endAnalysisFloating: false,
+      maxMeltSeverityRecorded: 0,
+      meltSeverity: 0,
+      heatBuildupSeverity: 0,
+      maxHeatBuildupRecorded: 0,
+      partTempC: 24,
     });
 
     const sample = SAMPLE_MODELS.find((m) => m.id === def.defaultSampleId);
@@ -609,9 +1060,40 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
     }
   },
 
-  setLeftDrawerOpen: (leftDrawerOpen) => set({ leftDrawerOpen }),
-  setRightDrawerOpen: (rightDrawerOpen) => set({ rightDrawerOpen }),
-  setChatDrawerOpen: (chatDrawerOpen) => set({ chatDrawerOpen }),
+  setLeftDrawerOpen: (leftDrawerOpen) =>
+    set((state) => {
+      const compact = typeof window !== 'undefined' && window.innerWidth < 1024;
+      if (compact && leftDrawerOpen) {
+        return {
+          leftDrawerOpen: true,
+          rightDrawerOpen: false,
+          chatDrawerOpen: false,
+          activeMainView: 'studio' as const,
+          endAnalysisFloating: false,
+        };
+      }
+      return { leftDrawerOpen };
+    }),
+  setRightDrawerOpen: (rightDrawerOpen) =>
+    set((state) => {
+      const compact = typeof window !== 'undefined' && window.innerWidth < 1024;
+      return {
+        rightDrawerOpen,
+        chatDrawerOpen: rightDrawerOpen ? false : state.chatDrawerOpen,
+        ...(compact && rightDrawerOpen ? { leftDrawerOpen: false } : {}),
+        ...(rightDrawerOpen ? { activeMainView: 'studio' as const, endAnalysisFloating: false } : {}),
+      };
+    }),
+  setChatDrawerOpen: (chatDrawerOpen) =>
+    set((state) => {
+      const compact = typeof window !== 'undefined' && window.innerWidth < 1024;
+      return {
+        chatDrawerOpen,
+        rightDrawerOpen: chatDrawerOpen ? false : state.rightDrawerOpen,
+        ...(compact && chatDrawerOpen ? { leftDrawerOpen: false } : {}),
+        ...(chatDrawerOpen ? { activeMainView: 'studio' as const, endAnalysisFloating: false } : {}),
+      };
+    }),
   setStorageModalOpen: (storageModalOpen) => set({ storageModalOpen }),
   setRendererInfo: (rendererBackend, fps) => set({ rendererBackend, fps }),
   setCameraPreset: (cameraPreset) => set({ cameraPreset }),
@@ -624,6 +1106,8 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
     set((state) => ({ slicer: { ...state.slicer, filamentFinish } })),
   setCustomGcodeMeta: (patch) =>
     set((state) => ({
+      activeMainView: 'studio',
+      endAnalysisFloating: false,
       isCustomGcode: patch.isCustomGcode,
       customGcodeName: patch.customGcodeName !== undefined ? patch.customGcodeName : state.customGcodeName,
       customGcodeDialect:
@@ -660,9 +1144,6 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
   setInfillPattern: (infillPattern) =>
     set((state) => ({ slicer: { ...state.slicer, infillPattern } })),
 
-  setAdhesionType: (adhesionType) =>
-    set((state) => ({ slicer: { ...state.slicer, adhesionType } })),
-
   setMachineConfig: (patch) =>
     set((state) => ({ machine: { ...state.machine, ...patch } })),
 
@@ -695,7 +1176,26 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
 
   clearDiagnostics: () => set({ diagnostics: [] }),
 
-  syncTelemetryHud: (snap) => set(snap),
+  syncTelemetryHud: (snap) =>
+    set((state) => {
+      const m = Number.isFinite(transientTelemetry.meltSeverity) ? transientTelemetry.meltSeverity : 0;
+      const hb = Number.isFinite(transientTelemetry.heatBuildupSeverity)
+        ? transientTelemetry.heatBuildupSeverity
+        : 0;
+      const pt = Number.isFinite(transientTelemetry.partTempC) ? transientTelemetry.partTempC : 24;
+      return {
+        ...snap,
+        nozzleTempActual: Number.isFinite(snap.nozzleTempActual) ? snap.nozzleTempActual : 24,
+        bedTempActual: Number.isFinite(snap.bedTempActual) ? snap.bedTempActual : 24,
+        fanRpm: Number.isFinite(snap.fanRpm) ? snap.fanRpm : 0,
+        volumetricFlowMm3S: Number.isFinite(snap.volumetricFlowMm3S) ? snap.volumetricFlowMm3S : 0,
+        partTempC: pt,
+        meltSeverity: m,
+        maxMeltSeverityRecorded: Math.max(state.maxMeltSeverityRecorded, m),
+        heatBuildupSeverity: hb,
+        maxHeatBuildupRecorded: Math.max(state.maxHeatBuildupRecorded, hb),
+      };
+    }),
 
   setSlicingState: (patch) => set(patch),
 
@@ -724,8 +1224,11 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
   resetSession: () => {
     transientTelemetry.lifecycleState = SimLifecycleState.IDLE;
     transientTelemetry.nozzlePoseMm = [110, 110, 15];
-    transientTelemetry.nozzleTempActual = 22;
-    transientTelemetry.bedTempActual = 22;
+    transientTelemetry.nozzleTempActual = 24;
+    transientTelemetry.bedTempActual = 24;
+    transientTelemetry.partTempC = 24;
+    transientTelemetry.heatBuildupSeverity = 0;
+    transientTelemetry.meltSeverity = 0;
     transientTelemetry.activeFaultMask = 0;
     set({
       transform: { ...DEFAULT_TRANSFORM },
@@ -736,17 +1239,21 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
       },
       slicingStatus: 'idle',
       slicingProgress: 0,
+      slicingStageLabel: null,
+      autoScaleNotice: null,
       slicingError: null,
       slicedGcode: '',
+      sentSliceSignature: '',
       lifecycleState: SimLifecycleState.IDLE,
       playing: false,
       currentLayer: 0,
       totalLayers: 0,
       nozzlePoseMm: [110, 110, 15],
-      nozzleTempActual: 22,
+      nozzleTempActual: 24,
       nozzleTempTarget: 0,
-      bedTempActual: 22,
+      bedTempActual: 24,
       bedTempTarget: 0,
+      partTempC: 24,
       fanRpm: 0,
       volumetricFlowMm3S: 0,
       activeFaults: [],
@@ -763,10 +1270,127 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
       customGcodeOutOfBounds: false,
       postPrintStage: 'none',
       hasPrintableSupports: false,
+      activeMainView: 'studio',
+      endAnalysisFloating: false,
+      maxMeltSeverityRecorded: 0,
+      meltSeverity: 0,
+      heatBuildupSeverity: 0,
+      maxHeatBuildupRecorded: 0,
+      customObjects: [INITIAL_CUSTOM_BOX],
+      selectedObjectId: INITIAL_CUSTOM_BOX.id,
+      creatorHistoryPast: [],
+      creatorHistoryFuture: [],
+      creatorAssemblyVersion: 1,
     });
+    void buildParametricShapeStl;
     get().viewportActions?.resetScene();
   },
 }));
+
+export function computeRealLifeAnalytics(state: LabStoreState): PrintAnalytics {
+  const poly = POLYMER_PROFILES[state.slicer.polymer];
+  const safeLayerH = Number.isFinite(state.slicer.layerHeightMm) ? state.slicer.layerHeightMm : 0.2;
+  const safeDensity = Number.isFinite(state.slicer.infillDensityPercent)
+    ? Math.max(0, Math.min(100, state.slicer.infillDensityPercent))
+    : 20;
+  let quality = 94;
+  const insights: string[] = [];
+
+  const lhDelta = 0.2 - safeLayerH;
+  quality += lhDelta * 36;
+  if (safeLayerH <= 0.14) {
+    insights.push(`Fine ${safeLayerH.toFixed(2)}mm layers produced crisp vertical finish.`);
+  } else if (safeLayerH >= 0.28) {
+    insights.push(`Draft ${safeLayerH.toFixed(2)}mm layers traded surface smoothness for speed.`);
+  }
+
+  const overhangRatio = Number.isFinite(state.model?.overhangRatio)
+    ? (state.model?.overhangRatio ?? 0)
+    : 0;
+  if (overhangRatio > 0.08 && !state.slicer.supportsEnabled) {
+    quality -= 18;
+    insights.push('Unsupported overhang regions caused minor sagging; enable Tree Supports to fix.');
+  } else if (overhangRatio > 0.08 && state.slicer.supportsEnabled) {
+    insights.push(
+      `${state.slicer.supportStyle === 'tree' ? 'Organic tree' : 'Standard'} supports stabilized steep overhangs.`,
+    );
+  }
+
+  // Cooling adequacy penalty (especially PLA with 0% fan or heat accumulation)
+  const fanOffHeatRisk =
+    state.maxHeatBuildupRecorded > 0.15 || state.activeFaults.includes('heat_buildup');
+  if (fanOffHeatRisk) {
+    const heatPenalty = Math.round(10 + state.maxHeatBuildupRecorded * 18);
+    quality -= heatPenalty;
+    insights.push(
+      `Stopped part cooling fan caused ${poly.id} heat buildup and slight wall/overhang drooping.`,
+    );
+  } else if (state.slicer.fanPercent === 0 && poly.id === 'PLA') {
+    quality -= 6;
+    insights.push('PLA printed with 0% part fan — enabling 70–100% fan improves bridging crispness.');
+  }
+
+  if (
+    state.maxMeltSeverityRecorded > 0.1 ||
+    state.activeFaults.includes('overheat_nozzle') ||
+    state.activeFaults.includes('overheat_bed')
+  ) {
+    const meltPenalty = Math.round(16 + state.maxMeltSeverityRecorded * 26);
+    quality -= meltPenalty;
+    insights.push(
+      `Thermal overheat exceeded safe ${poly.id} envelope (${poly.overheatNozzleTemp}°C / ${poly.overheatBedTemp}°C), deforming walls.`,
+    );
+  }
+
+  const leveled = state.bedMeshReady || state.machine.manualLevelingCompleted;
+  if (leveled && !state.activeFaults.includes('bed_adhesion')) {
+    quality += 2;
+  }
+
+  if (state.activeFaults.includes('bed_adhesion')) quality -= 20;
+  if (state.activeFaults.includes('warping')) quality -= 14;
+  if (state.activeFaults.includes('stringing')) quality -= 8;
+
+  const qualityScore = Math.max(12, Math.min(100, Math.round(Number.isFinite(quality) ? quality : 80)));
+  const qualityGrade: PrintAnalytics['qualityGrade'] =
+    qualityScore >= 90 ? 'A' : qualityScore >= 80 ? 'B' : qualityScore >= 68 ? 'C' : qualityScore >= 52 ? 'D' : 'F';
+
+  // Structural Strength from polymer baseline * infill pattern * infill density * layer bonding * thermal integrity
+  const patternMult =
+    state.slicer.infillPattern === 'gyroid' ? 1.18 : state.slicer.infillPattern === 'honeycomb' ? 1.12 : 1.0;
+  const densityFactor = 0.28 + (safeDensity / 100) * 0.72;
+  const layerBond = Math.max(0.84, Math.min(1.08, 1.08 - Math.max(0, safeLayerH - 0.12) * 0.75));
+  const thermalFactor = Math.max(
+    0.55,
+    1 - Math.max(state.maxMeltSeverityRecorded, state.maxHeatBuildupRecorded * 0.7) * 0.42,
+  );
+  const rawStrength = (poly.tensileMpa / 55) * 78 * patternMult * densityFactor * layerBond * thermalFactor;
+  const strengthScore = Math.max(
+    10,
+    Math.min(100, Math.round(Number.isFinite(rawStrength) ? rawStrength : 55)),
+  );
+  const strengthLabel: PrintAnalytics['strengthLabel'] =
+    strengthScore >= 78 ? 'Engineering' : strengthScore >= 58 ? 'High' : strengthScore >= 36 ? 'Medium' : 'Low';
+
+  if (insights.length < 3) {
+    insights.push(
+      `${state.slicer.infillPattern.toUpperCase()} infill (${Math.round(safeDensity)}% @ ${state.slicer.infillAngleDeg}°) rated ${strengthLabel} strength.`,
+    );
+  }
+
+  const baseDuration = Number.isFinite(state.estimatedDurationSec) ? state.estimatedDurationSec : 0;
+  const heatupSec = Math.round(state.slicer.bedTempC * 1.1 + state.slicer.nozzleTempC * 0.35);
+  const realPrintTimeSec = Math.max(120, Math.round(baseDuration + heatupSec));
+
+  return {
+    qualityScore,
+    qualityGrade,
+    strengthLabel,
+    strengthScore,
+    realPrintTimeSec,
+    insights: insights.slice(0, 4),
+  };
+}
 
 export function buildSanitizedTelemetrySnapshot(state: LabStoreState): SanitizedLabTelemetry {
   const bedLevelingDone =
@@ -793,7 +1417,6 @@ export function buildSanitizedTelemetrySnapshot(state: LabStoreState): Sanitized
     retractionDistanceMm: state.slicer.retractionDistanceMm,
     retractionSpeedMmS: state.slicer.retractionSpeedMmS,
     printSpeedMmS: state.slicer.printSpeedMmS,
-    adhesionType: state.slicer.adhesionType,
     currentLayer: state.currentLayer,
     totalLayers: state.totalLayers,
     volumetricFlowMm3S: Math.round(state.volumetricFlowMm3S * 100) / 100,

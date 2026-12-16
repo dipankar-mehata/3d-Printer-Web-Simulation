@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_MACHINE_CONFIG,
   DEFAULT_SLICER_PARAMS,
+  FaultMask,
   FeatureTypeCode,
   SimLifecycleState,
 } from '@lab/protocol';
@@ -240,5 +241,79 @@ describe('G-code Compiler & FDM Simulation Engine', () => {
       engine.stepFrame(0.016);
     }
     expect(engine.currentSegmentIdx).toBeGreaterThan(0);
+  });
+
+  it('triggers overheat melting physics and cold-extrusion lock accurately', () => {
+    const engine = new FdmSimulationEngine(DEFAULT_MACHINE_CONFIG, DEFAULT_SLICER_PARAMS);
+    // Cold extrusion blocked below 170C
+    const coldRes = engine.runExtrudeAction('extrude', 10);
+    expect(coldRes.newDiagnostics.some((d) => d.title.includes('Cold Extrusion'))).toBe(true);
+    expect(engine.ePos).toBe(0);
+
+    // Heating PLA above 230C nozzle & 75C bed triggers meltSeverity > 0 and overheat warnings
+    const hotRes = engine.applyLiveControls({ nozzleTempTarget: 265, bedTempTarget: 95, fanPercent: 50, flowRatePercent: 110 });
+    expect(engine.meltSeverity).toBeGreaterThan(0.35);
+    expect((engine.activeFaultMask & FaultMask.OVERHEAT_NOZZLE) !== 0).toBe(true);
+    expect((engine.activeFaultMask & FaultMask.OVERHEAT_BED) !== 0).toBe(true);
+    expect(hotRes.newDiagnostics.length).toBeGreaterThanOrEqual(2);
+
+    // Hot extrude emits visible purge bead scaled by flowRatePercent (110%)
+    const extRes = engine.runExtrudeAction('extrude', 10);
+    expect(engine.ePos).toBeCloseTo(11, 1);
+    expect(extRes.newBeads).toHaveLength(1);
+  });
+
+  it('updates nozzle, bed, and part temps continuously via natural convection when fan is 0%', () => {
+    const engine = new FdmSimulationEngine(DEFAULT_MACHINE_CONFIG, DEFAULT_SLICER_PARAMS);
+    // 1. Heating while fan is 0% still tracks targets smoothly in idle/printing
+    engine.applyLiveControls({ nozzleTempTarget: 210, bedTempTarget: 65, fanPercent: 0 });
+    for (let i = 0; i < 600; i++) {
+      engine.stepFrame(0.05);
+    }
+    expect(engine.nozzleTempActual).toBeGreaterThan(200);
+    expect(engine.bedTempActual).toBeGreaterThan(60);
+
+    // 2. Turn heaters OFF with 0% fan -> natural convection cools temperatures toward ambient (never frozen)
+    const heatedNoz = engine.nozzleTempActual;
+    const heatedBed = engine.bedTempActual;
+    engine.applyLiveControls({ nozzleTempTarget: 0, bedTempTarget: 0, fanPercent: 0 });
+    for (let i = 0; i < 300; i++) {
+      engine.stepFrame(0.05);
+    }
+    expect(engine.nozzleTempActual).toBeLessThan(heatedNoz - 40);
+    expect(engine.bedTempActual).toBeLessThan(heatedBed - 8);
+
+    // Compare cooling rate: 0% fan decays slower than 100% fan
+    const naturalNozAfter15s = engine.nozzleTempActual;
+    const engineFastFan = new FdmSimulationEngine(DEFAULT_MACHINE_CONFIG, DEFAULT_SLICER_PARAMS);
+    engineFastFan.applyLiveControls({ nozzleTempTarget: 210, bedTempTarget: 65, fanPercent: 100 });
+    for (let i = 0; i < 600; i++) engineFastFan.stepFrame(0.05);
+    engineFastFan.applyLiveControls({ nozzleTempTarget: 0, bedTempTarget: 0, fanPercent: 100 });
+    for (let i = 0; i < 300; i++) engineFastFan.stepFrame(0.05);
+    expect(engineFastFan.nozzleTempActual).toBeLessThan(naturalNozAfter15s - 10);
+
+    // 3. Active printing PLA with 0% fan triggers heat buildup diagnostic & penalty
+    const gcode = buildCalibrationTestGcode({
+      nozzleTempC: 205,
+      bedTempC: 60,
+      fanPercent: 0,
+      autoLevel: false,
+      layers: 6,
+    });
+    const compiled = compileGcodeToCommandBuffer(gcode);
+    const noFanSlicer = { ...DEFAULT_SLICER_PARAMS, fanPercent: 0, polymer: 'PLA' as const };
+    const printEng = new FdmSimulationEngine(DEFAULT_MACHINE_CONFIG, noFanSlicer);
+    printEng.loadProgram(compiled, noFanSlicer, DEFAULT_MACHINE_CONFIG, 0, 400);
+    printEng.setPlayback(true, 10);
+    const diagnostics: string[] = [];
+    let peakPartTemp = 0;
+    for (let f = 0; f < 400; f++) {
+      const res = printEng.stepFrame(0.05);
+      peakPartTemp = Math.max(peakPartTemp, printEng.partTempC);
+      for (const d of res.newDiagnostics) diagnostics.push(d.faultType);
+    }
+    expect(peakPartTemp).toBeGreaterThan(64);
+    expect(printEng.heatBuildupSeverity).toBeGreaterThan(0.25);
+    expect(diagnostics).toContain('heat_buildup');
   });
 });

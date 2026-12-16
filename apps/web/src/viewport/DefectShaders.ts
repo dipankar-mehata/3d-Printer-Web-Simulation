@@ -102,5 +102,4 @@ export const POLYMER_COLORS: Record<string, number> = {
   PLA: 0xd4d4d8,
   PETG: 0xcbd5e1,
   ABS: 0xd6d3d1,
-  TPU: 0xa1a1aa,
 };

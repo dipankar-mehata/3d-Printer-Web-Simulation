@@ -35,6 +35,9 @@ export const FaultMask = {
   WARPING: 1 << 1,
   STRINGING: 1 << 2,
   OVERHANG_SAG: 1 << 3,
+  OVERHEAT_NOZZLE: 1 << 4,
+  OVERHEAT_BED: 1 << 5,
+  HEAT_BUILDUP: 1 << 6,
 } as const;
 
 export function decodeFaultMask(mask: number): FaultType[] {
@@ -43,6 +46,9 @@ export function decodeFaultMask(mask: number): FaultType[] {
   if ((mask & FaultMask.WARPING) !== 0) faults.push('warping');
   if ((mask & FaultMask.STRINGING) !== 0) faults.push('stringing');
   if ((mask & FaultMask.OVERHANG_SAG) !== 0) faults.push('overhang_sag');
+  if ((mask & FaultMask.OVERHEAT_NOZZLE) !== 0) faults.push('overheat_nozzle');
+  if ((mask & FaultMask.OVERHEAT_BED) !== 0) faults.push('overheat_bed');
+  if ((mask & FaultMask.HEAT_BUILDUP) !== 0) faults.push('heat_buildup');
   return faults;
 }
 
@@ -54,15 +60,15 @@ export const EndstopBit = {
 } as const;
 
 export const SAB_HEADER_SLOTS = 16; // 64 bytes
-export const SAB_TELEMETRY_SLOTS = 32; // 128 bytes
+export const SAB_TELEMETRY_SLOTS = 36; // 144 bytes
 export const SAB_BED_MESH_SLOTS = 25; // 100 bytes (padded to 128)
 export const BEAD_FLOAT_STRIDE = 10;
 export const DEFAULT_BEAD_RING_CAPACITY = 65536;
 
 export const SAB_HEADER_OFFSET = 0;
 export const SAB_TELEMETRY_OFFSET = 64;
-export const SAB_BED_MESH_OFFSET = 192;
-export const SAB_BEAD_RING_OFFSET = 320;
+export const SAB_BED_MESH_OFFSET = 208;
+export const SAB_BEAD_RING_OFFSET = 336;
 
 export function computeSabByteLength(beadRingCapacity = DEFAULT_BEAD_RING_CAPACITY): number {
   return SAB_BEAD_RING_OFFSET + beadRingCapacity * BEAD_FLOAT_STRIDE * Float32Array.BYTES_PER_ELEMENT;
@@ -116,6 +122,9 @@ export const TelemetrySlot = {
   ACTIVE_BEAD_FEATURE: 28,
   ACTIVE_BEAD_LAYER: 29,
   LAST_DELTA_E: 30,
+  MELT_SEVERITY: 31,
+  PART_TEMP_C: 32,
+  HEAT_BUILDUP_SEVERITY: 33,
 } as const;
 
 export interface BeadSegment {
@@ -167,6 +176,9 @@ export interface TelemetryFrameSnapshot {
   adhesionRisk: number;
   zOffsetMm: number;
   bedTiltNorm: number;
+  meltSeverity?: number;
+  partTempC?: number;
+  heatBuildupSeverity?: number;
   lastDeltaE?: number;
   activeBead?: {
     active: boolean;
@@ -292,6 +304,9 @@ export function readSnapshotFromArrays(
     adhesionRisk: telemetry[TelemetrySlot.ADHESION_RISK] ?? 0,
     zOffsetMm: telemetry[TelemetrySlot.Z_OFFSET_MM] ?? 0,
     bedTiltNorm: telemetry[TelemetrySlot.BED_TILT_NORM] ?? 0,
+    meltSeverity: telemetry[TelemetrySlot.MELT_SEVERITY] ?? 0,
+    partTempC: telemetry[TelemetrySlot.PART_TEMP_C] ?? 24,
+    heatBuildupSeverity: telemetry[TelemetrySlot.HEAT_BUILDUP_SEVERITY] ?? 0,
     lastDeltaE: telemetry[TelemetrySlot.LAST_DELTA_E] ?? 0,
     activeBead: {
       active: (telemetry[TelemetrySlot.ACTIVE_BEAD_FLAG] ?? 0) > 0.5,

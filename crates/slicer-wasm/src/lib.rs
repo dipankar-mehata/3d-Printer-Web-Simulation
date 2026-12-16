@@ -9,7 +9,7 @@ use gcode_emitter::{emit_end_gcode, emit_layer_gcode, emit_start_gcode};
 use js_sys::{Array, Float32Array, Function, Object, Reflect};
 use serde::{Deserialize, Serialize};
 use toolpath_planner::{plan_layer_toolpaths, AdhesionType, InfillPattern, LayerPlanParams};
-use tree_support::{generate_tree_supports, TreeSupportConfig};
+use tree_support::{generate_tree_supports, SupportStyle, TreeSupportConfig};
 use wasm_bindgen::prelude::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,6 +21,8 @@ pub struct WasmSlicerConfig {
     pub top_bottom_layers: usize,
     pub infill_density_percent: f32,
     pub infill_pattern: InfillPattern,
+    #[serde(default = "default_infill_angle")]
+    pub infill_angle_deg: f32,
     pub print_speed_mm_s: f32,
     pub travel_speed_mm_s: f32,
     pub first_layer_speed_mm_s: f32,
@@ -29,15 +31,29 @@ pub struct WasmSlicerConfig {
     pub fan_percent: f32,
     pub retraction_distance_mm: f32,
     pub retraction_speed_mm_s: f32,
+    #[serde(default)]
     pub adhesion_type: AdhesionType,
+    #[serde(default)]
     pub brim_width_mm: f32,
     pub supports_enabled: bool,
+    #[serde(default)]
+    pub support_style: SupportStyle,
+    #[serde(default = "default_support_density")]
+    pub support_density_percent: f32,
     pub overhang_threshold_deg: f32,
     pub tree_branch_angle_deg: f32,
     pub tree_merge_distance_mm: f32,
     pub tree_tip_diameter_mm: f32,
     pub filament_diameter_mm: f32,
     pub auto_bed_leveling_enabled: bool,
+}
+
+fn default_infill_angle() -> f32 {
+    45.0
+}
+
+fn default_support_density() -> f32 {
+    20.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,6 +126,8 @@ pub fn slice_mesh_streaming(
                 tip_diameter_mm: cfg.tree_tip_diameter_mm,
                 base_flare_diameter_mm: 5.5,
                 overhang_threshold_deg: cfg.overhang_threshold_deg,
+                support_style: cfg.support_style,
+                support_density_percent: cfg.support_density_percent,
             },
             cfg.layer_height_mm,
             cfg.line_width_mm,
@@ -168,6 +186,7 @@ pub fn slice_mesh_streaming(
                     top_bottom_layers: cfg.top_bottom_layers,
                     infill_density_percent: cfg.infill_density_percent,
                     infill_pattern: cfg.infill_pattern,
+                    infill_angle_deg: cfg.infill_angle_deg,
                     print_speed_mm_s: cfg.print_speed_mm_s,
                     first_layer_speed_mm_s: cfg.first_layer_speed_mm_s,
                     adhesion_type: cfg.adhesion_type,
@@ -183,9 +202,24 @@ pub fn slice_mesh_streaming(
                 ]);
             }
 
+            est_duration_sec += 0.55; // Per-layer Z-step & settle overhead
+            let mut prev_x = f32::NAN;
+            let mut prev_y = f32::NAN;
             for seg in &segs {
+                if !prev_x.is_nan() {
+                    let jump = ((seg.x0 - prev_x).powi(2) + (seg.y0 - prev_y).powi(2)).sqrt();
+                    if jump > 0.6 {
+                        est_duration_sec += jump / cfg.travel_speed_mm_s.max(20.0);
+                        if jump > 2.5 && cfg.retraction_distance_mm > 0.05 {
+                            est_duration_sec += 2.0
+                                * (cfg.retraction_distance_mm / cfg.retraction_speed_mm_s.max(10.0));
+                        }
+                    }
+                }
                 let d = ((seg.x1 - seg.x0).powi(2) + (seg.y1 - seg.y0).powi(2)).sqrt();
-                est_duration_sec += d / seg.speed_mm_s.max(5.0);
+                est_duration_sec += (d / seg.speed_mm_s.max(5.0)) + 0.012;
+                prev_x = seg.x1;
+                prev_y = seg.y1;
                 batch_toolpath_floats.extend_from_slice(&[
                     seg.x0,
                     seg.y0,
@@ -250,6 +284,7 @@ pub fn slice_mesh_streaming(
 #[cfg(test)]
 mod tests {
     use super::contour_slicer::slice_mesh_contours;
+    use super::gcode_emitter::emit_layer_gcode;
     use super::mesh_repair::repair_and_align_mesh;
     use super::toolpath_planner::{
         extrusion_e_delta, plan_layer_toolpaths, AdhesionType, InfillPattern, LayerPlanParams,
@@ -294,6 +329,7 @@ mod tests {
                 top_bottom_layers: 4,
                 infill_density_percent: 20.0,
                 infill_pattern: InfillPattern::Gyroid,
+                infill_angle_deg: 45.0,
                 print_speed_mm_s: 60.0,
                 first_layer_speed_mm_s: 25.0,
                 adhesion_type: AdhesionType::Skirt,
@@ -322,9 +358,17 @@ mod tests {
 
         assert!(plan.tip_count >= 2);
         assert!(!plan.segments.is_empty());
+        assert!(
+            plan.segments.iter().any(|seg| seg.z1 == 0.0),
+            "at least one support foot must ground strictly on build plate z=0.0"
+        );
 
         let max_tan = (cfg.max_lean_angle_deg + 0.5).to_radians().tan();
         for seg in &plan.segments {
+            assert!(
+                seg.z0 <= 13.9 && seg.z1 >= 0.0,
+                "support segment must maintain Z-gap below roof (z=14) and never sink below bed z=0"
+            );
             let dz = (seg.z0 - seg.z1).abs().max(0.05);
             let dxy = ((seg.x1 - seg.x0).powi(2) + (seg.y1 - seg.y0).powi(2)).sqrt();
             assert!(dxy / dz <= max_tan + 0.05, "lean angle exceeded limit");
@@ -334,6 +378,162 @@ mod tests {
     #[test]
     fn extrusion_volume_matches_filament_cross_section() {
         let e = extrusion_e_delta(10.0, 0.44, 0.2, 1.75);
-        assert!(e > 0.35 && e < 0.38);
+        // Stadium bead area: ((0.44 - 0.2)*0.2 + pi*0.1^2) * 10 / (pi*0.875^2) ~= 0.3302 mm
+        assert!(e > 0.32 && e < 0.34, "unexpected stadium E delta: {e}");
+    }
+
+    #[test]
+    fn infill_density_scales_monotonically_for_all_patterns() {
+        let (pos, idx) = make_box_mesh(95.0, 95.0, 0.0, 125.0, 125.0, 10.0);
+        let (aligned, clean, report) = repair_and_align_mesh(&pos, &idx, 45.0);
+        let slices = slice_mesh_contours(&aligned, &clean, 0.2, report.bounds.max.z);
+
+        for pattern in [
+            InfillPattern::Grid,
+            InfillPattern::Honeycomb,
+            InfillPattern::Gyroid,
+        ] {
+            let mut lengths = Vec::new();
+            for density in [0.0f32, 20.0, 50.0, 100.0] {
+                let mut segs = Vec::new();
+                plan_layer_toolpaths(
+                    &slices[15].contours,
+                    &LayerPlanParams {
+                        layer_idx: 15,
+                        total_layers: slices.len(),
+                        z_mm: slices[15].z_mm,
+                        line_width_mm: 0.44,
+                        layer_height_mm: 0.2,
+                        wall_count: 2,
+                        top_bottom_layers: 3,
+                        infill_density_percent: density,
+                        infill_pattern: pattern,
+                        infill_angle_deg: 30.0,
+                        print_speed_mm_s: 60.0,
+                        first_layer_speed_mm_s: 25.0,
+                        adhesion_type: AdhesionType::None,
+                        brim_width_mm: 0.0,
+                    },
+                    &mut segs,
+                );
+                let infill_len: f32 = segs
+                    .iter()
+                    .filter(|s| s.feature == super::toolpath_planner::FeatureType::Infill)
+                    .map(|s| ((s.x1 - s.x0).powi(2) + (s.y1 - s.y0).powi(2)).sqrt())
+                    .sum();
+                lengths.push(infill_len);
+            }
+            assert_eq!(lengths[0], 0.0, "0% infill must emit zero infill paths");
+            assert!(
+                lengths[1] > lengths[0] && lengths[2] > lengths[1] && lengths[3] > lengths[2],
+                "infill path length must increase strictly for {pattern:?}: {lengths:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn infill_angle_rotates_emitted_segments_and_gcode_tags_fill() {
+        let (pos, idx) = make_box_mesh(95.0, 95.0, 0.0, 125.0, 125.0, 10.0);
+        let (aligned, clean, report) = repair_and_align_mesh(&pos, &idx, 45.0);
+        let slices = slice_mesh_contours(&aligned, &clean, 0.2, report.bounds.max.z);
+
+        let mut e_cursor = 0.0f32;
+        for pattern in [
+            InfillPattern::Grid,
+            InfillPattern::Honeycomb,
+            InfillPattern::Gyroid,
+        ] {
+            let mut segs0 = Vec::new();
+            let mut segs45 = Vec::new();
+            let mk_params = |angle_deg: f32| LayerPlanParams {
+                layer_idx: 14,
+                total_layers: slices.len(),
+                z_mm: slices[14].z_mm,
+                line_width_mm: 0.44,
+                layer_height_mm: 0.2,
+                wall_count: 2,
+                top_bottom_layers: 3,
+                infill_density_percent: 30.0,
+                infill_pattern: pattern,
+                infill_angle_deg: angle_deg,
+                print_speed_mm_s: 60.0,
+                first_layer_speed_mm_s: 25.0,
+                adhesion_type: AdhesionType::None,
+                brim_width_mm: 0.0,
+            };
+            plan_layer_toolpaths(&slices[14].contours, &mk_params(0.0), &mut segs0);
+            plan_layer_toolpaths(&slices[14].contours, &mk_params(45.0), &mut segs45);
+
+            let infill0: Vec<_> = segs0
+                .iter()
+                .filter(|s| s.feature == super::toolpath_planner::FeatureType::Infill)
+                .collect();
+            let infill45: Vec<_> = segs45
+                .iter()
+                .filter(|s| s.feature == super::toolpath_planner::FeatureType::Infill)
+                .collect();
+            assert!(!infill0.is_empty() && !infill45.is_empty());
+
+            // Check segment set rotates measurably (not identical vertex sets)
+            let sig0: f32 = infill0.iter().map(|s| (s.x0 + s.y0 * 1.7).abs()).sum();
+            let sig45: f32 = infill45.iter().map(|s| (s.x0 + s.y0 * 1.7).abs()).sum();
+            assert!(
+                (sig0 - sig45).abs() > 1.0,
+                "rotating infill angle must change segment geometry for {pattern:?}"
+            );
+
+            let layer_gcode = emit_layer_gcode(14, &segs45, 1.75, 150.0, 4.0, 45.0, &mut e_cursor);
+            assert!(
+                layer_gcode.contains(";TYPE:FILL"),
+                "emitted G-code must tag infill moves with ;TYPE:FILL"
+            );
+        }
+    }
+
+    #[test]
+    fn rdp_simplifies_dense_collinear_contours() {
+        let mut pts = Vec::new();
+        for i in 0..100 {
+            pts.push(super::contour_slicer::Point2 {
+                x: 90.0 + (i as f32) * 0.4,
+                y: 90.0,
+            });
+        }
+        for i in 0..100 {
+            pts.push(super::contour_slicer::Point2 {
+                x: 130.0,
+                y: 90.0 + (i as f32) * 0.4,
+            });
+        }
+        for i in 0..100 {
+            pts.push(super::contour_slicer::Point2 {
+                x: 130.0 - (i as f32) * 0.4,
+                y: 130.0,
+            });
+        }
+        for i in 0..100 {
+            pts.push(super::contour_slicer::Point2 {
+                x: 90.0,
+                y: 130.0 - (i as f32) * 0.4,
+            });
+        }
+        let simplified = super::contour_slicer::simplify_rdp_closed(&pts, 0.04);
+        assert!(
+            simplified.len() <= 16,
+            "RDP must shrink 400 collinear vertices down to sharp corners, got {}",
+            simplified.len()
+        );
+    }
+
+    #[test]
+    fn layer_height_controls_exact_layer_count() {
+        let (pos, idx) = make_box_mesh(100.0, 100.0, 0.0, 120.0, 120.0, 19.2);
+        let (aligned, clean, report) = repair_and_align_mesh(&pos, &idx, 45.0);
+        let fine = slice_mesh_contours(&aligned, &clean, 0.12, report.bounds.max.z);
+        let coarse = slice_mesh_contours(&aligned, &clean, 0.32, report.bounds.max.z);
+        assert_eq!(fine.len(), 160);
+        assert_eq!(coarse.len(), 60);
+        assert!(!fine.last().unwrap().contours.is_empty());
+        assert!(!coarse.last().unwrap().contours.is_empty());
     }
 }

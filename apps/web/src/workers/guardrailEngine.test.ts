@@ -32,7 +32,6 @@ const SAMPLE_TELEMETRY: SanitizedLabTelemetry = {
   retractionDistanceMm: 4.5,
   retractionSpeedMmS: 45,
   printSpeedMmS: 60,
-  adhesionType: 'skirt',
   currentLayer: 5,
   totalLayers: 40,
   volumetricFlowMm3S: 5.28,

@@ -35,8 +35,8 @@ export function StorageModal() {
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/20 backdrop-blur-xs" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-full max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-[#E4E4E7] bg-white p-5 text-xs text-[#111113] shadow-2xl">
+        <Dialog.Overlay className="fixed inset-0 z-[60] bg-black/30 backdrop-blur-xs" />
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-[62] w-[calc(100vw-24px)] max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 text-xs text-[var(--text-primary)] shadow-2xl">
           <div className="flex items-center justify-between border-b border-[#E4E4E7] pb-3">
             <Dialog.Title className="flex items-center gap-2 text-sm font-semibold text-[#111113]">
               <HardDrive className="h-4 w-4 text-[#52525B]" />

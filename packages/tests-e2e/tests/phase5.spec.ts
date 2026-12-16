@@ -11,6 +11,7 @@ test('Phase 5: Guardrailed AI Lab Assistant answers with verified citations and 
     errors.push(err.message);
   });
 
+  await page.addInitScript(() => localStorage.setItem('vlab_tutorial_completed', 'true'));
   await page.goto('/');
   await expect(page.getByTestId('renderer-badge')).toHaveText(/webgpu|webgl2/i, { timeout: 15000 });
 

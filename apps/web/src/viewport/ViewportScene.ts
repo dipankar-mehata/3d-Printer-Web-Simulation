@@ -25,6 +25,7 @@ import { SupportTreeMesh } from './SupportTreeMesh';
 import { isSupportOrAdhesionFeature } from '../workers/gcodeCompiler';
 import {
   computeLayFlatQuaternion,
+  createIndependentGeometryView,
   evaluateMeshMetrics,
   extractPrinterSpaceBuffers,
   parseModelArrayBuffer,
@@ -64,8 +65,8 @@ function createStudioBackdropTexture(themeMode: 'light' | 'dark' = 'light'): THR
   const ctx = canvas.getContext('2d')!;
   const grad = ctx.createLinearGradient(0, 0, 0, 512);
   if (themeMode === 'dark') {
-    grad.addColorStop(0.0, '#0e0f12');
-    grad.addColorStop(0.55, '#13151a');
+    grad.addColorStop(0.0, '#0d0f13');
+    grad.addColorStop(0.55, '#12151c');
     grad.addColorStop(1.0, '#17191e');
   } else {
     grad.addColorStop(0.0, '#f6f6f8');
@@ -122,6 +123,7 @@ export class ViewportScene {
 
   private rafId: number | null = null;
   private disposed = false;
+  private canvasEl: HTMLCanvasElement | null = null;
   private lastTimeMs = performance.now();
   private fpsFrames = 0;
   private fpsLastSampleMs = performance.now();
@@ -143,6 +145,8 @@ export class ViewportScene {
   private supportsFilterEnabled = true;
   private isCustomGcodeMode = false;
   private activeFilamentFinish: FilamentFinish = 'off-white';
+  private fullSliceGeometry: THREE.BufferGeometry | null = null;
+  private resizeRafId: number | null = null;
 
   private resizeObserver: ResizeObserver;
 
@@ -160,15 +164,20 @@ export class ViewportScene {
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.5, 3000);
+    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.5, 2500);
     this.camera.position.copy(this.targetCamPos);
 
     this.orbit = new OrbitControls(this.camera, container);
     this.orbit.enableDamping = true;
     this.orbit.dampingFactor = 0.08;
     this.orbit.target.copy(this.targetCamLook);
-    this.orbit.maxDistance = 900;
+    this.orbit.maxPolarAngle = Math.PI * 0.495;
+    this.orbit.maxDistance = 850;
     this.orbit.minDistance = 20;
+    this.orbit.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    };
 
     // Bright studio softbox lighting rig (pure perceptual neutral + key shadow light)
     const studioHemi = new THREE.HemisphereLight(0xffffff, 0xd4d4d8, 1.45);
@@ -242,11 +251,29 @@ export class ViewportScene {
     this.resizeObserver.observe(container);
   }
 
+  private handleContextLost = (e: Event): void => {
+    e.preventDefault();
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  };
+
+  private handleContextRestored = (): void => {
+    if (!this.disposed && this.rafId === null) {
+      this.startLoop();
+    }
+  };
+
   async init(): Promise<void> {
     const canvas = document.createElement('canvas');
     canvas.style.width = '100%';
     canvas.style.height = '100%';
     canvas.style.display = 'block';
+    canvas.style.touchAction = 'none';
+    canvas.addEventListener('webglcontextlost', this.handleContextLost);
+    canvas.addEventListener('webglcontextrestored', this.handleContextRestored);
+    this.canvasEl = canvas;
     this.container.appendChild(canvas);
 
     let backend: 'webgpu' | 'webgl2' = 'webgl2';
@@ -285,10 +312,12 @@ export class ViewportScene {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
 
-    const initDpr =
-      backend === 'webgpu'
-        ? Math.min(window.devicePixelRatio || 1, 1.75)
-        : Math.min(window.devicePixelRatio || 1, 1.25);
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+    const initDpr = isMobile
+      ? Math.min(window.devicePixelRatio || 1, 1.5)
+      : backend === 'webgpu'
+        ? Math.min(window.devicePixelRatio || 1, 2)
+        : Math.min(window.devicePixelRatio || 1, 1.5);
     this.renderer.setPixelRatio(initDpr);
     if (backend === 'webgl2') {
       const memGb = (navigator as { deviceMemory?: number }).deviceMemory ?? 8;
@@ -317,12 +346,18 @@ export class ViewportScene {
   }
 
   private handleResize(): void {
-    if (!this.renderer) return;
-    const width = Math.max(1, this.container.clientWidth);
-    const height = Math.max(1, this.container.clientHeight);
-    this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
-    this.renderer.setSize(width, height, false);
+    if (this.disposed || !this.renderer) return;
+    if (this.resizeRafId !== null) return;
+    this.resizeRafId = requestAnimationFrame(() => {
+      this.resizeRafId = null;
+      if (this.disposed || !this.renderer) return;
+      const width = this.container.clientWidth;
+      const height = this.container.clientHeight;
+      if (width < 2 || height < 2) return;
+      this.camera.aspect = width / height;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(width, height, false);
+    });
   }
 
   private syncPresentationSuppression(): void {
@@ -488,14 +523,16 @@ export class ViewportScene {
         transientTelemetry.nozzleTempActual,
         {
           nozzleTempTarget:
-            transientTelemetry.nozzleTempTarget > 0
-              ? transientTelemetry.nozzleTempTarget
-              : this.liveRigConfig.nozzleTempTarget,
+            transientTelemetry.lifecycleState === SimLifecycleState.IDLE &&
+            transientTelemetry.nozzleTempTarget === 0
+              ? this.liveRigConfig.nozzleTempTarget
+              : transientTelemetry.nozzleTempTarget,
           bedTempActual: transientTelemetry.bedTempActual,
           bedTempTarget:
-            transientTelemetry.bedTempTarget > 0
-              ? transientTelemetry.bedTempTarget
-              : this.liveRigConfig.bedTempTarget,
+            transientTelemetry.lifecycleState === SimLifecycleState.IDLE &&
+            transientTelemetry.bedTempTarget === 0
+              ? this.liveRigConfig.bedTempTarget
+              : transientTelemetry.bedTempTarget,
           fanPercent:
             transientTelemetry.lifecycleState === SimLifecycleState.IDLE
               ? this.liveRigConfig.fanPercent
@@ -577,11 +614,13 @@ export class ViewportScene {
           transientTelemetry.warpSeverity,
           transientTelemetry.sagSeverity,
           adhesionDetached,
+          transientTelemetry.meltSeverity,
         );
         this.supportExtrusionPool.setDefectUniforms(
           transientTelemetry.warpSeverity,
           transientTelemetry.sagSeverity,
           adhesionDetached,
+          transientTelemetry.meltSeverity,
         );
       }
 
@@ -607,19 +646,27 @@ export class ViewportScene {
   public async loadModelFromBufferAsync(
     buffer: ArrayBuffer,
     filename: string,
+    bedOffsetMm?: [number, number],
   ): Promise<{
     triangleCount: number;
     vertexCount: number;
     isWatertight: boolean;
   }> {
-    const parsed = await parseModelArrayBufferAsync(buffer, filename);
-    return this.attachParsedModel(parsed);
+    const parsed = await parseModelArrayBufferAsync(buffer, filename, {
+      overhangThresholdDeg: this.overhangThresholdDeg,
+    });
+    return this.attachParsedModel(parsed, bedOffsetMm);
   }
 
-  private attachParsedModel(parsed: ParsedMeshResult): {
+  public attachParsedModel(
+    parsed: ParsedMeshResult,
+    bedOffsetMm?: [number, number],
+    shareIndependentCopy = false,
+  ): {
     triangleCount: number;
     vertexCount: number;
     isWatertight: boolean;
+    autoScaleReason?: string | null;
   } {
     this.isCustomGcodeMode = false;
 
@@ -628,12 +675,30 @@ export class ViewportScene {
       this.clippingGroup.remove(this.partMesh);
       this.partMesh.geometry.dispose();
     }
+    if (this.fullSliceGeometry && this.fullSliceGeometry !== parsed.geometry) {
+      this.fullSliceGeometry.dispose();
+    }
+    this.fullSliceGeometry = shareIndependentCopy
+      ? createIndependentGeometryView(parsed.geometry)
+      : parsed.geometry;
 
-    const mesh = new THREE.Mesh(parsed.geometry, this.overhangMaterial.material);
+    const displaySrc = parsed.displayGeometry ?? this.fullSliceGeometry;
+    const meshGeo =
+      shareIndependentCopy && parsed.displayGeometry
+        ? createIndependentGeometryView(displaySrc)
+        : displaySrc;
+
+    // Dynamically cap DPR <= 1.5 on heavy >200k triangle meshes or mobile devices to sustain >= 55 fps
+    if (this.renderer && typeof window !== 'undefined') {
+      const isHeavyOrMobile = parsed.triangleCount > 200_000 || window.innerWidth < 768;
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isHeavyOrMobile ? 1.5 : 2));
+    }
+
+    const mesh = new THREE.Mesh(meshGeo, this.overhangMaterial.material);
     mesh.name = 'LoadedPartMesh';
-    mesh.castShadow = true;
+    mesh.castShadow = parsed.triangleCount <= 120_000;
     mesh.receiveShadow = true;
-    mesh.position.set(0, 0, 0);
+    mesh.position.set(bedOffsetMm?.[0] ?? 0, 0, -(bedOffsetMm?.[1] ?? 0));
     mesh.rotation.set(0, 0, 0);
     mesh.scale.set(1, 1, 1);
 
@@ -641,13 +706,32 @@ export class ViewportScene {
     this.clippingGroup.add(mesh);
     this.transformControls.attach(mesh);
 
-    this.handlePartTransformUpdated();
+    if (parsed.precomputedMetrics) {
+      this.callbacks.onModelMetrics({
+        triangleCount: parsed.triangleCount,
+        vertexCount: parsed.vertexCount,
+        isWatertight: parsed.isWatertight,
+        ...parsed.precomputedMetrics,
+      });
+      this.callbacks.onTransformChange({
+        positionMm: [
+          Math.round((mesh.position.x + this.bedSizeMm[0] * 0.5) * 100) / 100,
+          Math.round((this.bedSizeMm[1] * 0.5 - mesh.position.z) * 100) / 100,
+          Math.round(mesh.position.y * 100) / 100,
+        ],
+        rotationDeg: [0, 0, 0],
+        scale: [1, 1, 1],
+      });
+    } else {
+      this.handlePartTransformUpdated();
+    }
     this.syncPresentationSuppression();
 
     return {
       triangleCount: parsed.triangleCount,
       vertexCount: parsed.vertexCount,
       isWatertight: parsed.isWatertight,
+      autoScaleReason: parsed.autoScaleReason,
     };
   }
 
@@ -787,8 +871,10 @@ export class ViewportScene {
       this.backdropTexture = createStudioBackdropTexture(mode);
       this.scene.background = this.backdropTexture;
     } else {
-      this.scene.background = new THREE.Color(mode === 'dark' ? 0x141417 : 0xf2f3f6);
+      this.scene.background = new THREE.Color(mode === 'dark' ? 0x12151c : 0xf2f3f6);
     }
+    this.supportTreeMesh.setThemeMode(mode);
+    this.keySoftbox.intensity = mode === 'dark' ? 2.15 : 1.95;
   }
 
   public setFilamentFinish(finish: FilamentFinish): void {
@@ -894,7 +980,8 @@ export class ViewportScene {
   } | null {
     if (!this.partMesh) return null;
     this.partMesh.updateMatrixWorld(true);
-    return extractPrinterSpaceBuffers(this.partMesh.geometry, this.partMesh.matrixWorld, this.bedSizeMm);
+    const sliceGeo = this.fullSliceGeometry ?? this.partMesh.geometry;
+    return extractPrinterSpaceBuffers(sliceGeo, this.partMesh.matrixWorld, this.bedSizeMm);
   }
 
   public getClippingGroup(): ClippingGroup {
@@ -1006,10 +1093,9 @@ export class ViewportScene {
     perimeters: boolean;
     infill: boolean;
     supports: boolean;
-    travel: boolean;
   }): void {
     this.supportsFilterEnabled = filters.supports;
-    this.extrusionPool.setVisibility(filters);
+    this.extrusionPool.setVisibility({ ...filters, travel: false });
     this.supportExtrusionPool.setVisibility({
       perimeters: filters.supports,
       infill: filters.supports,
@@ -1084,7 +1170,14 @@ export class ViewportScene {
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
     }
+    if (this.resizeRafId !== null) {
+      cancelAnimationFrame(this.resizeRafId);
+    }
     this.resizeObserver.disconnect();
+    if (this.canvasEl) {
+      this.canvasEl.removeEventListener('webglcontextlost', this.handleContextLost);
+      this.canvasEl.removeEventListener('webglcontextrestored', this.handleContextRestored);
+    }
     this.orbit.dispose();
     this.transformControls.dispose();
     this.printerNodes.dynamicFilament?.dispose();
@@ -1093,6 +1186,11 @@ export class ViewportScene {
     this.extrusionPool.dispose();
     this.supportExtrusionPool.dispose();
     this.supportTreeMesh.dispose();
+    if (this.fullSliceGeometry && this.fullSliceGeometry !== this.partMesh?.geometry) {
+      this.fullSliceGeometry.dispose();
+    }
+    this.bedMeshOverlay?.geometry.dispose();
+    (this.bedMeshOverlay?.material as THREE.Material | undefined)?.dispose();
     this.partMesh?.geometry.dispose();
     this.renderer?.dispose();
     this.container.replaceChildren();

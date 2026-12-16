@@ -1,16 +1,23 @@
-import { useEffect, useRef, useState, type DragEvent } from 'react';
+import { memo, useEffect, useRef, useState, type DragEvent } from 'react';
 import {
+  AlertTriangle,
   Camera,
   CheckCircle2,
-  Download,
+  Droplets,
   Eye,
   EyeOff,
+  Fan,
+  Flame,
+  Layers,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
   RotateCcw,
   Sparkles,
   Square,
   UploadCloud,
+  Wrench,
 } from 'lucide-react';
 import {
   type BeadSegment,
@@ -22,11 +29,19 @@ import {
   SimLifecycleState,
 } from '@lab/protocol';
 import {
+  getLiveSliceSignature,
   SAMPLE_MODELS,
   transientTelemetry,
   useLabStore,
 } from '../store/useLabStore';
+import { parseModelArrayBufferAsync } from '../viewport/ModelLoaders';
 import { ViewportScene } from '../viewport/ViewportScene';
+import {
+  getStudioScene,
+  registerModelForwarders,
+  syncStudioTimeline,
+  syncStudioTransform,
+} from '../viewport/studioBridge';
 import {
   autoCenterGcodeToBed,
   buildGcodeTimeline,
@@ -37,26 +52,32 @@ import { SlicerWorkerBridge } from '../workers/slicerBridge';
 
 const CAMERA_PRESETS: { id: CameraPreset; label: string }[] = [
   { id: 'isometric', label: 'Isometric' },
-  { id: 'nozzle', label: 'Nozzle Close-Up' },
+  { id: 'nozzle', label: 'Nozzle' },
   { id: 'top', label: 'Top' },
-  { id: 'cross-section', label: 'Layer Cut' },
+  { id: 'cross-section', label: 'Slice Cut' },
 ];
 
 const SPEED_OPTIONS = [1, 10, 50, 100];
 
-export function ViewportPane() {
+type MachineDockTab = 'none' | 'bed' | 'temps' | 'extrusion' | 'cooling';
+
+export const ViewportPane = memo(function ViewportPane() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<ViewportScene | null>(null);
   const simBridgeRef = useRef<SimWorkerBridge | null>(null);
   const slicerBridgeRef = useRef<SlicerWorkerBridge | null>(null);
   const pendingPrintAfterSliceRef = useRef(false);
+  const pendingSendToPrinterRef = useRef(false);
+  const activeSliceJobSigRef = useRef('');
+  const lastCompletedSliceSigRef = useRef('');
   const firstBeadClearRef = useRef(false);
   const rawCustomGcodeRef = useRef<string>('');
-  const geometryEpochRef = useRef(0);
   const lastDiscreteKeyRef = useRef('');
 
   const [lodMode, setLodMode] = useState<'auto' | 8 | 4>('auto');
   const [dragActive, setDragActive] = useState(false);
+  const [machineTab, setMachineTab] = useState<MachineDockTab>('none');
+  const [paperSuccessVisible, setPaperSuccessVisible] = useState(false);
 
   const model = useLabStore((s) => s.model);
   const transform = useLabStore((s) => s.transform);
@@ -70,6 +91,14 @@ export function ViewportPane() {
   const postPrintStage = useLabStore((s) => s.postPrintStage);
   const hasPrintableSupports = useLabStore((s) => s.hasPrintableSupports);
   const themeMode = useLabStore((s) => s.themeMode);
+  const viewportLayout = useLabStore((s) => s.viewportLayout);
+  const paperTestSuccessAt = useLabStore((s) => s.paperTestSuccessAt);
+  const filamentLoaded = useLabStore((s) => s.filamentLoaded);
+  const activeFaults = useLabStore((s) => s.activeFaults);
+  const gcodeTransmittedAt = useLabStore((s) => s.gcodeTransmittedAt);
+  const sentSliceSignature = useLabStore((s) => s.sentSliceSignature);
+  const creatorAssemblyVersion = useLabStore((s) => s.creatorAssemblyVersion);
+  const modelSourceMode = useLabStore((s) => s.modelSourceMode);
 
   const slicer = useLabStore((s) => s.slicer);
   const machine = useLabStore((s) => s.machine);
@@ -83,13 +112,32 @@ export function ViewportPane() {
   const estimatedFilamentMm = useLabStore((s) => s.estimatedFilamentMm);
   const estimatedFilamentGrams = useLabStore((s) => s.estimatedFilamentGrams);
   const nozzlePoseMm = useLabStore((s) => s.nozzlePoseMm);
+  const nozzleTempActual = useLabStore((s) => s.nozzleTempActual);
+  const bedTempActual = useLabStore((s) => s.bedTempActual);
+  const partTempC = useLabStore((s) => s.partTempC);
+  const activeMainView = useLabStore((s) => s.activeMainView);
 
   const setCameraPreset = useLabStore((s) => s.setCameraPreset);
+  const setActiveMainView = useLabStore((s) => s.setActiveMainView);
   const setCrossSectionHeightMm = useLabStore((s) => s.setCrossSectionHeightMm);
   const setGhostReferenceEnabled = useLabStore((s) => s.setGhostReferenceEnabled);
-  const setVisibilityFilter = useLabStore((s) => s.setVisibilityFilter);
   const setPlaybackState = useLabStore((s) => s.setPlaybackState);
+  const setViewportLayout = useLabStore((s) => s.setViewportLayout);
+  const setSlicerParam = useLabStore((s) => s.setSlicerParam);
+  const setMachineConfig = useLabStore((s) => s.setMachineConfig);
+  const setBedCornerOffset = useLabStore((s) => s.setBedCornerOffset);
+  const stepZOffset = useLabStore((s) => s.stepZOffset);
+  const setFilamentLoaded = useLabStore((s) => s.setFilamentLoaded);
+  const triggerPaperTestSuccess = useLabStore((s) => s.triggerPaperTestSuccess);
   const viewportActions = useLabStore((s) => s.viewportActions);
+
+  // 4-second (4000 ms) Paper Test Success overlay auto-hide
+  useEffect(() => {
+    if (!paperTestSuccessAt) return;
+    setPaperSuccessVisible(true);
+    const t = window.setTimeout(() => setPaperSuccessVisible(false), 4000);
+    return () => window.clearTimeout(t);
+  }, [paperTestSuccessAt]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -111,6 +159,7 @@ export function ViewportPane() {
           vp.beginPrintTimeline();
           vp.setPrintPresentationState({ isPrintingOrPaused: true });
           st.setPostPrintStage('none');
+          st.setActiveMainView('studio');
           st.setPlaybackState({ playing: true });
           simBridge.setPlayback(true, st.speedMultiplier);
         }
@@ -133,6 +182,13 @@ export function ViewportPane() {
     simBridgeRef.current = simBridge;
 
     const slicerBridge = new SlicerWorkerBridge({
+      onProgress: (info) => {
+        useLabStore.getState().setSlicingState({
+          slicingStatus: 'slicing',
+          slicingProgress: info.progress,
+          slicingStageLabel: info.detail ?? 'Slicing layer toolpaths...',
+        });
+      },
       onRepairedMesh: (info) => {
         const cur = useLabStore.getState().model;
         if (cur) {
@@ -145,13 +201,19 @@ export function ViewportPane() {
         }
       },
       onBatch: (batch) => {
-        useLabStore.getState().setSlicingState({
+        const stNow = useLabStore.getState();
+        const printerIdle = stNow.lifecycleState === SimLifecycleState.IDLE && !stNow.playing;
+        stNow.setSlicingState({
           slicingStatus: 'slicing',
           slicingProgress: batch.progress,
+          slicingStageLabel: `Building layers (${batch.toolpaths.layerEnd + 1}/${batch.totalLayers})...`,
           totalLayers: batch.totalLayers,
         });
         if (batch.treeBranches.segments.length > 0) {
-          sceneRef.current?.appendTreeSupportSegments(batch.treeBranches.segments);
+          if (printerIdle) {
+            sceneRef.current?.appendTreeSupportSegments(batch.treeBranches.segments);
+          }
+          getStudioScene()?.appendTreeSupportSegments(batch.treeBranches.segments);
         }
         const tp = batch.toolpaths.segments;
         const tpCount = Math.floor(tp.length / 10);
@@ -173,7 +235,10 @@ export function ViewportPane() {
               defectMetric: 0,
             });
           }
-          sceneRef.current?.appendDepositedBeads(previewBeads);
+          if (printerIdle) {
+            sceneRef.current?.appendDepositedBeads(previewBeads);
+          }
+          getStudioScene()?.appendPreviewBeads(previewBeads);
         }
       },
       onDone: (done) => {
@@ -181,6 +246,7 @@ export function ViewportPane() {
         st.setSlicingState({
           slicingStatus: 'ready',
           slicingProgress: 1,
+          slicingStageLabel: null,
           slicingError: null,
           slicedGcode: done.fullGcode,
           totalLayers: done.totalLayers,
@@ -188,7 +254,7 @@ export function ViewportPane() {
           estimatedFilamentMm: done.estimatedFilamentMm,
           estimatedFilamentGrams: done.estimatedFilamentGrams,
         });
-        if (st.slicer.supportsEnabled && (sceneRef.current?.getTreeSupportSegmentCount() ?? 0) > 0) {
+        if (st.slicer.supportsEnabled && (getStudioScene()?.getTreeSupportSegmentCount() ?? 0) > 0) {
           st.markObjectiveComplete('supports');
         }
         const compiled = compileGcodeToCommandBuffer(done.fullGcode);
@@ -197,20 +263,34 @@ export function ViewportPane() {
           st.slicer.lineWidthMm,
           st.slicer.layerHeightMm,
         );
-        const tlInfo = sceneRef.current?.loadCompiledTimeline(timeline);
-        st.setPostPrintStage('none', tlInfo?.hasSupportsOrAdhesion ?? false);
-        simBridge.loadGcode(
-          done.fullGcode,
-          st.slicer,
-          st.machine,
-          st.model?.overhangRatio ?? 0,
-          st.model?.contactAreaMm2 ?? 400,
-        );
+        syncStudioTimeline(timeline);
+        lastCompletedSliceSigRef.current = activeSliceJobSigRef.current;
+        const printerIdle =
+          st.lifecycleState === SimLifecycleState.IDLE && !st.playing && st.postPrintStage === 'none';
+        if (pendingSendToPrinterRef.current) {
+          pendingSendToPrinterRef.current = false;
+          st.viewportActions?.sendGcodeToPrinter();
+        } else if (printerIdle) {
+          const tlInfo = sceneRef.current?.loadCompiledTimeline(timeline);
+          st.setPostPrintStage('none', tlInfo?.hasSupportsOrAdhesion ?? false);
+          simBridge.loadGcode(
+            done.fullGcode,
+            st.slicer,
+            st.machine,
+            st.model?.overhangRatio ?? 0,
+            st.model?.contactAreaMm2 ?? 400,
+          );
+          if (st.gcodeTransmittedAt) {
+            st.markGcodeTransmitted();
+          }
+        }
       },
       onError: (message) => {
         pendingPrintAfterSliceRef.current = false;
+        pendingSendToPrinterRef.current = false;
         useLabStore.getState().setSlicingState({
           slicingStatus: 'error',
+          slicingStageLabel: null,
           slicingError: message,
         });
       },
@@ -237,22 +317,17 @@ export function ViewportPane() {
           vp.appendDepositedBeads(sabBeads);
         }
         const now = performance.now();
-        if (now - lastHudSyncMs >= 100) {
+        if (now - lastHudSyncMs >= 125) {
           lastHudSyncMs = now;
           const st = useLabStore.getState();
           const faultList = decodeFaultMask(transientTelemetry.activeFaultMask);
-          const pausedOrCompleted =
-            transientTelemetry.lifecycleState === SimLifecycleState.COMPLETED ||
-            transientTelemetry.lifecycleState === SimLifecycleState.IDLE;
-          if (
-            st.playing &&
-            pausedOrCompleted &&
-            transientTelemetry.lifecycleState === SimLifecycleState.COMPLETED
-          ) {
+          const completed = transientTelemetry.lifecycleState === SimLifecycleState.COMPLETED;
+          if (st.playing && completed) {
             st.setPlaybackState({ playing: false });
             if (st.postPrintStage === 'none') {
               st.setPostPrintStage('completed');
               vp.setPostPrintVisualStage('completed');
+              st.setActiveMainView('finish');
             }
           }
           st.syncTelemetryHud({
@@ -281,6 +356,7 @@ export function ViewportPane() {
       },
       onTransformChange: (nextTransform) => {
         useLabStore.setState({ transform: nextTransform });
+        syncStudioTransform(nextTransform);
       },
       onPostPrintStageSettled: (nextStage) => {
         const st = useLabStore.getState();
@@ -288,12 +364,19 @@ export function ViewportPane() {
           st.setPostPrintStage('cleaned', false);
         } else if (nextStage === 'none') {
           st.setPostPrintStage('none', false);
+          st.setActiveMainView('studio');
           st.setPlaybackState({ playing: false });
           useLabStore.setState({
             lifecycleState: SimLifecycleState.IDLE,
             currentLayer: 0,
             activeFaults: [],
             diagnostics: [],
+            maxMeltSeverityRecorded: 0,
+            meltSeverity: 0,
+            heatBuildupSeverity: 0,
+            maxHeatBuildupRecorded: 0,
+            partTempC: 24,
+            endAnalysisFloating: false,
           });
           vp.setPrintPresentationState({ isPrintingOrPaused: false });
           if (!st.isCustomGcode) {
@@ -311,13 +394,42 @@ export function ViewportPane() {
       displayName: string,
       fileKey: string,
       sourceUrl: string | null,
+      bedOffsetMm?: [number, number],
     ) => {
       rawCustomGcodeRef.current = '';
-      geometryEpochRef.current += 1;
       vp.clearActiveTimeline();
       vp.clearTreeSupportMesh();
       vp.setPrintPresentationState({ isCustomGcodeMode: false, isPrintingOrPaused: false });
-      const info = await vp.loadModelFromBufferAsync(buffer, fileKey);
+      const stBefore = useLabStore.getState();
+      stBefore.setSlicingState({
+        slicingStatus: 'slicing',
+        slicingProgress: 0.05,
+        slicingStageLabel: `Parsing ${displayName}...`,
+        slicingError: null,
+        autoScaleNotice: null,
+      });
+
+      const parsed = await parseModelArrayBufferAsync(buffer, fileKey, {
+        overhangThresholdDeg: stBefore.slicer.overhangThresholdDeg,
+        onProgress: (progress, detail) => {
+          useLabStore.getState().setSlicingState({
+            slicingStatus: 'slicing',
+            slicingProgress: progress * 0.2,
+            slicingStageLabel: detail,
+          });
+        },
+      });
+
+      const studio = getStudioScene();
+      let info: { triangleCount: number; vertexCount: number; isWatertight: boolean };
+      if (studio) {
+        studio.clearSlicePreview();
+        vp.attachParsedModel(parsed, bedOffsetMm, true);
+        info = studio.attachParsedModel(parsed, bedOffsetMm, false);
+      } else {
+        info = vp.attachParsedModel(parsed, bedOffsetMm, false);
+      }
+
       const st = useLabStore.getState();
       st.setCustomGcodeMeta({
         isCustomGcode: false,
@@ -329,9 +441,12 @@ export function ViewportPane() {
       st.setSlicingState({
         slicingStatus: 'idle',
         slicingProgress: 0,
+        slicingStageLabel: null,
+        autoScaleNotice: parsed.autoScaleReason ?? null,
         slicedGcode: '',
         totalLayers: 0,
       });
+      st.setActiveMainView('studio');
       st.setLoadedModel({
         id: `${displayName}-${Date.now()}`,
         name: displayName,
@@ -339,9 +454,9 @@ export function ViewportPane() {
         triangleCount: info.triangleCount,
         vertexCount: info.vertexCount,
         isWatertight: info.isWatertight,
-        overhangRatio: 0,
-        contactAreaMm2: 0,
-        boundsPrinterMm: [0, 0, 0, 0, 0, 0],
+        overhangRatio: parsed.precomputedMetrics?.overhangRatio ?? 0,
+        contactAreaMm2: parsed.precomputedMetrics?.contactAreaMm2 ?? 0,
+        boundsPrinterMm: parsed.precomputedMetrics?.boundsPrinterMm ?? [0, 0, 0, 0, 0, 0],
       });
       vp.setOverhangThresholdDeg(st.slicer.overhangThresholdDeg);
     };
@@ -375,6 +490,7 @@ export function ViewportPane() {
         st.slicer.layerHeightMm,
       );
       const tlInfo = vp.loadCompiledTimeline(timeline);
+      syncStudioTimeline(timeline);
 
       st.setCustomGcodeMeta({
         isCustomGcode: true,
@@ -395,14 +511,7 @@ export function ViewportPane() {
         estimatedFilamentGrams: Math.round(grams * 10) / 10,
       });
       st.setPlaybackState({ playing: false });
-
-      simBridge.loadGcode(
-        gcode,
-        st.slicer,
-        st.machine,
-        0,
-        400,
-      );
+      simBridge.loadGcode(gcode, st.slicer, st.machine, 0, 400);
     };
 
     const loadSampleModel = async (url: string, name: string) => {
@@ -421,22 +530,41 @@ export function ViewportPane() {
         return;
       }
       const buffer = await file.arrayBuffer();
+      useLabStore.getState().setModelSourceMode('import');
       await loadBufferIntoScene(buffer, file.name, file.name, null);
     };
+
+    registerModelForwarders({
+      onFile: loadUploadedFile,
+      onBuffer: loadBufferIntoScene,
+    });
 
     const startWasmSlice = () => {
       const st = useLabStore.getState();
       if (st.isCustomGcode) return;
-      const buffers = vp.getPrinterSpaceGeometryBuffers();
+      const jobSig = getLiveSliceSignature(st);
+      if (
+        st.slicingStatus === 'slicing' &&
+        activeSliceJobSigRef.current === jobSig
+      ) {
+        return;
+      }
+      const buffers =
+        getStudioScene()?.getPrinterSpaceGeometryBuffers() ?? vp.getPrinterSpaceGeometryBuffers();
       if (!buffers) return;
-      vp.clearExtrusionPool();
-      vp.clearTreeSupportMesh();
+      activeSliceJobSigRef.current = jobSig;
+      const printerIdle = st.lifecycleState === SimLifecycleState.IDLE && !st.playing;
+      if (printerIdle) {
+        vp.clearExtrusionPool();
+        vp.clearTreeSupportMesh();
+      }
+      getStudioScene()?.clearSlicePreview();
       st.clearDiagnostics();
       st.setSlicingState({
         slicingStatus: 'slicing',
-        slicingProgress: 0,
+        slicingProgress: 0.04,
+        slicingStageLabel: 'Preparing slicer toolpaths...',
         slicingError: null,
-        slicedGcode: '',
       });
       slicerBridge.startSlice(
         buffers.positions,
@@ -449,8 +577,14 @@ export function ViewportPane() {
     };
 
     useLabStore.getState().setViewportActions({
-      applyTransform: (nextTransform) => vp.applyTransform(nextTransform),
-      layFlatOnBed: () => vp.layFlatOnBed(),
+      applyTransform: (nextTransform) => {
+        vp.applyTransform(nextTransform);
+        syncStudioTransform(nextTransform);
+      },
+      layFlatOnBed: () => {
+        vp.layFlatOnBed();
+        getStudioScene()?.layFlatOnBed();
+      },
       jogAxis: (axis, deltaMm) => {
         simBridge.jogAxis(axis, deltaMm);
         const st = useLabStore.getState();
@@ -490,6 +624,7 @@ export function ViewportPane() {
         simBridge.reset();
         vp.clearActiveTimeline();
         vp.clearTreeSupportMesh();
+        getStudioScene()?.clearSlicePreview();
         vp.setCameraPreset('isometric');
         vp.setPrintPresentationState({
           isPrintingOrPaused: false,
@@ -516,6 +651,63 @@ export function ViewportPane() {
           st.markObjectiveComplete('level');
         }
       },
+      sendLiveControls: (ctrl) => {
+        simBridge.sendLiveControls(ctrl);
+      },
+      runExtrudeAction: (action, amountMm) => {
+        simBridge.runExtrudeAction(action, amountMm);
+      },
+      sendGcodeToPrinter: () => {
+        const st = useLabStore.getState();
+        const liveSig = getLiveSliceSignature(st);
+        const staleSlice =
+          !st.isCustomGcode &&
+          st.model !== null &&
+          liveSig !== lastCompletedSliceSigRef.current;
+        if (st.slicingStatus === 'slicing' || !st.slicedGcode || staleSlice) {
+          pendingSendToPrinterRef.current = true;
+          if (st.slicingStatus !== 'slicing' && !st.isCustomGcode) {
+            startWasmSlice();
+          }
+          return;
+        }
+        pendingSendToPrinterRef.current = false;
+        simBridge.reset();
+        vp.clearActiveTimeline();
+        vp.clearTreeSupportMesh();
+        const compiled = compileGcodeToCommandBuffer(st.slicedGcode);
+        const timeline = buildGcodeTimeline(
+          compiled,
+          st.slicer.lineWidthMm,
+          st.slicer.layerHeightMm,
+        );
+        const tlInfo = vp.loadCompiledTimeline(timeline);
+        st.setPostPrintStage('none', tlInfo.hasSupportsOrAdhesion);
+        st.setPlaybackState({ playing: false });
+        useLabStore.setState({
+          lifecycleState: SimLifecycleState.IDLE,
+          currentLayer: 0,
+          activeFaults: [],
+          maxMeltSeverityRecorded: 0,
+          meltSeverity: 0,
+          heatBuildupSeverity: 0,
+          maxHeatBuildupRecorded: 0,
+          partTempC: 24,
+        });
+        vp.setPrintPresentationState({ isPrintingOrPaused: false });
+        simBridge.loadGcode(
+          st.slicedGcode,
+          st.slicer,
+          st.machine,
+          st.model?.overhangRatio ?? 0,
+          st.model?.contactAreaMm2 ?? 400,
+        );
+        st.markGcodeTransmitted();
+        st.setActiveMainView('studio');
+        if (st.viewportLayout === 'max-model') {
+          st.setViewportLayout('max-printer');
+        }
+      },
       setPlayback: (nextPlaying, speed) => {
         const st = useLabStore.getState();
         const effectiveSpeed = speed ?? st.speedMultiplier;
@@ -531,6 +723,7 @@ export function ViewportPane() {
           firstBeadClearRef.current = false;
           vp.beginPrintTimeline();
           st.setPostPrintStage('none');
+          st.setActiveMainView('studio');
         }
         st.setPlaybackState({ playing: nextPlaying, speedMultiplier: effectiveSpeed });
         vp.setPrintPresentationState({
@@ -545,6 +738,7 @@ export function ViewportPane() {
         const st = useLabStore.getState();
         if (st.postPrintStage !== 'none' && layerIdx < st.totalLayers) {
           st.setPostPrintStage('none');
+          st.setActiveMainView('studio');
           vp.setPostPrintVisualStage('none');
         }
         const nextState =
@@ -581,6 +775,7 @@ export function ViewportPane() {
     });
 
     return () => {
+      registerModelForwarders(null);
       useLabStore.getState().setViewportActions(null);
       slicerBridge.dispose();
       slicerBridgeRef.current = null;
@@ -591,27 +786,21 @@ export function ViewportPane() {
     };
   }, []);
 
-  // Sync theme mode to 3D studio backdrop
   useEffect(() => {
     sceneRef.current?.setThemeMode(themeMode);
   }, [themeMode]);
 
-  // Reactive real-time slicing whenever Prepare settings or geometry change (non-blocking)
+  // Reactive real-time slicing whenever any Model/Slicer setting changes (0ms toggles, ~80ms sliders)
   useEffect(() => {
-    if (!viewportActions || !model || isCustomGcode) return;
-    if (
-      playing ||
-      (lifecycleState !== SimLifecycleState.IDLE &&
-        lifecycleState !== SimLifecycleState.COMPLETED)
-    ) {
+    if (!viewportActions || !model || isCustomGcode || postPrintStage !== 'none') {
       return;
     }
 
-    const discreteKey = `${model.id}|${slicer.polymer}|${slicer.infillPattern}|${slicer.adhesionType}|${slicer.supportsEnabled}|${slicer.treeMergeDistanceMm}|${slicer.treeTipDiameterMm}`;
+    const discreteKey = `${model.id}|${slicer.polymer}|${slicer.infillPattern}|${slicer.supportsEnabled}|${slicer.supportStyle}|${slicer.treeMergeDistanceMm}|${slicer.treeTipDiameterMm}`;
     const isDiscreteChange = discreteKey !== lastDiscreteKeyRef.current;
     lastDiscreteKeyRef.current = discreteKey;
 
-    const delayMs = isDiscreteChange ? 0 : 120;
+    const delayMs = isDiscreteChange ? 0 : 80;
     const timer = window.setTimeout(() => {
       viewportActions.startSlice();
     }, delayMs);
@@ -623,8 +812,7 @@ export function ViewportPane() {
     viewportActions,
     model?.id,
     isCustomGcode,
-    playing,
-    lifecycleState,
+    postPrintStage,
     transform.positionMm[0],
     transform.positionMm[1],
     transform.positionMm[2],
@@ -638,17 +826,15 @@ export function ViewportPane() {
     slicer.wallCount,
     slicer.infillDensityPercent,
     slicer.infillPattern,
-    slicer.adhesionType,
-    slicer.brimWidthMm,
+    slicer.infillAngleDeg,
     slicer.supportsEnabled,
+    slicer.supportStyle,
+    slicer.supportDensityPercent,
     slicer.overhangThresholdDeg,
     slicer.treeBranchAngleDeg,
     slicer.treeMergeDistanceMm,
     slicer.treeTipDiameterMm,
     slicer.polymer,
-    slicer.nozzleTempC,
-    slicer.bedTempC,
-    slicer.fanPercent,
     slicer.printSpeedMmS,
     slicer.retractionDistanceMm,
     slicer.retractionSpeedMmS,
@@ -692,7 +878,11 @@ export function ViewportPane() {
 
   useEffect(() => {
     sceneRef.current?.setOverhangHighlight(visibility.overhangs);
-    sceneRef.current?.setVisibilityFilters(visibility);
+    sceneRef.current?.setVisibilityFilters({
+      perimeters: visibility.perimeters,
+      infill: visibility.infill,
+      supports: visibility.supports,
+    });
   }, [visibility]);
 
   useEffect(() => {
@@ -741,149 +931,572 @@ export function ViewportPane() {
     playing ||
     (lifecycleState !== SimLifecycleState.IDLE &&
       lifecycleState !== SimLifecycleState.COMPLETED);
+  const poly = POLYMER_PROFILES[slicer.polymer];
+  const overheatActive =
+    activeFaults.includes('overheat_nozzle') ||
+    activeFaults.includes('overheat_bed') ||
+    slicer.nozzleTempC > poly.overheatNozzleTemp ||
+    slicer.bedTempC > poly.overheatBedTemp;
+  const fanOffWarningActive =
+    activeFaults.includes('heat_buildup') ||
+    (isPrintingOrPaused && currentLayer >= 1 && slicer.fanPercent === 0 && poly.id === 'PLA');
+  const liveSliceSignature = getLiveSliceSignature({
+    model,
+    creatorAssemblyVersion,
+    modelSourceMode,
+    transform,
+    slicer,
+    machine,
+  });
+  const settingsChangedWhileActive =
+    Boolean(gcodeTransmittedAt && sentSliceSignature) &&
+    liveSliceSignature !== sentSliceSignature &&
+    (playing || lifecycleState !== SimLifecycleState.IDLE);
 
   return (
     <section
+      data-testid="printer-viewport-pane"
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className="relative h-full w-full overflow-hidden"
+      className="relative flex h-full w-full flex-col overflow-hidden rounded-2xl border border-[#E4E4E7] bg-white shadow-sm"
     >
-      {/* Full-Bleed Three.js Studio Canvas */}
-      <div
-        ref={mountRef}
-        data-testid="viewport-canvas-container"
-        className="h-full w-full"
-      />
-
-      {/* Discreet Studio HUD Readout Strip (Top Center) */}
-      <div className="pointer-events-none fixed left-1/2 top-[72px] z-10 -translate-x-1/2">
-        <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-[#E4E4E7] bg-white/80 px-3 py-1 font-mono text-[10px] text-[#52525B] shadow-xs backdrop-blur-xl tabular-nums">
+      {/* Viewport B Header */}
+      <div className="z-10 flex shrink-0 items-center justify-between gap-2 border-b border-[#E4E4E7] bg-white/95 px-3 py-2 backdrop-blur-md">
+        <div className="flex min-w-0 items-center gap-2 font-mono text-[10px] text-[#52525B] tabular-nums">
+          <span className="font-sans text-xs font-semibold text-[#111113]">
+            3D Printer Simulation
+          </span>
+          <span className="text-[#D4D4D8]">·</span>
           <span data-testid="fps-counter" className="font-semibold text-[#111113]">
             {fps} FPS
           </span>
-          <span className="text-[#D4D4D8]">·</span>
+          <span className="hidden sm:inline text-[#D4D4D8]">·</span>
+          <span className="hidden sm:inline">
+            XYZ ({nozzlePoseMm[0].toFixed(1)}, {nozzlePoseMm[1].toFixed(1)},{' '}
+            {nozzlePoseMm[2].toFixed(1)})
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             data-testid="lod-toggle-btn"
             onClick={() => setLodMode((m) => (m === 'auto' ? 4 : m === 4 ? 8 : 'auto'))}
-            title="Cycle Bead LOD (Auto / 4-gon Low-End / 8-gon High)"
-            className="rounded-md bg-[#F3F4F6] px-1.5 py-0.5 text-[10px] font-medium text-[#111113] transition hover:bg-[#E4E4E7]"
+            className="rounded-lg border border-[#E4E4E7] bg-[#F3F4F6] px-2 py-1 font-mono text-[10px] font-medium text-[#111113] hover:bg-white"
           >
             LOD:{lodMode === 'auto' ? 'Auto' : `${lodMode}g`}
           </button>
-          <span className="text-[#D4D4D8]">·</span>
-          <span>
-            XYZ ({nozzlePoseMm[0].toFixed(1)}, {nozzlePoseMm[1].toFixed(1)}, {nozzlePoseMm[2].toFixed(1)})
-          </span>
+
+          <button
+            type="button"
+            data-testid="maximize-printer-btn"
+            onClick={() =>
+              setViewportLayout(viewportLayout === 'max-printer' ? 'split' : 'max-printer')
+            }
+            title={viewportLayout === 'max-printer' ? 'Restore Split View' : 'Maximize 3D Printer'}
+            className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#E4E4E7] bg-white text-[#52525B] hover:bg-[#F3F4F6] hover:text-[#111113]"
+          >
+            {viewportLayout === 'max-printer' ? (
+              <Minimize2 className="h-3.5 w-3.5" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="minimize-printer-btn"
+            onClick={() => setViewportLayout('max-model')}
+            title="Minimize 3D Printer"
+            className="flex h-7 items-center rounded-lg border border-[#E4E4E7] bg-white px-2 text-[10px] font-medium text-[#52525B] hover:bg-[#F3F4F6] hover:text-[#111113]"
+          >
+            Min
+          </button>
         </div>
       </div>
 
-      {/* Cross-Section Z-Plane Slider (only when Layer Cut preset is active) */}
-      {cameraPreset === 'cross-section' && (
-        <div className="fixed left-1/2 top-28 z-10 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-[#E4E4E7] bg-white/88 px-3.5 py-1.5 text-[11px] shadow-sm backdrop-blur-xl">
-          <span className="font-medium text-[#52525B]">Z-Clip:</span>
-          <input
-            type="range"
-            min={0.4}
-            max={120}
-            step={0.4}
-            value={crossSectionHeightMm}
-            onChange={(e) => setCrossSectionHeightMm(Number.parseFloat(e.target.value))}
-            className="w-32 accent-[#111113]"
-          />
-          <span className="font-mono font-medium text-[#111113] tabular-nums">
-            {crossSectionHeightMm.toFixed(1)} mm
-          </span>
-        </div>
-      )}
-
-      {/* Drag-and-Drop Frosted Overlay */}
-      {dragActive && (
-        <div className="pointer-events-none fixed inset-6 z-40 flex flex-col items-center justify-center rounded-3xl border-2 border-dashed border-[#111113]/40 bg-white/80 backdrop-blur-md">
-          <UploadCloud className="mb-2 h-8 w-8 text-[#111113]" />
-          <p className="text-sm font-semibold text-[#111113]">
-            Drop 3D model (.stl, .obj, .3mf) or sliced toolpath (.gcode)
-          </p>
-        </div>
-      )}
-
-      {/* 3-Stage Post-Print Action Bar */}
-      {postPrintStage !== 'none' && (
+      {/* Main 3D Canvas Stage */}
+      <div className="relative min-h-[260px] flex-1">
         <div
-          data-testid="post-print-bar"
-          className="pointer-events-none fixed inset-x-4 bottom-[74px] z-20 flex justify-center"
-        >
-          <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-2xl border border-[#E4E4E7] bg-white/92 px-3.5 py-2 text-xs shadow-lg backdrop-blur-xl">
-            <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[#111113]">
-              <CheckCircle2 className="h-3.5 w-3.5 text-[#111113]" />
-              {postPrintStage === 'cleaning'
-                ? 'Detaching Supports...'
-                : postPrintStage === 'cleaned'
-                  ? 'Supports Removed — Ready to Inspect'
-                  : 'Print Complete'}
+          ref={mountRef}
+          data-testid="viewport-canvas-container"
+          className="h-full w-full"
+        />
+
+        {/* Real-Time Overheating / Stopped-Fan / Stale-Settings Banner */}
+        {settingsChangedWhileActive && (
+          <div
+            data-testid="settings-changed-banner"
+            className="absolute inset-x-3 top-3 z-20 mx-auto flex max-w-md items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50/95 px-3 py-1.5 text-[11px] font-medium text-amber-900 shadow-md backdrop-blur-md dark:border-amber-500/40 dark:bg-amber-950/90 dark:text-amber-100"
+          >
+            <span className="truncate font-semibold">
+              Settings Changed — Re-Send to Printer
             </span>
-
-            {postPrintStage === 'completed' && hasPrintableSupports && (
-              <button
-                type="button"
-                data-testid="cleanup-supports-btn"
-                onClick={() => viewportActions?.cleanupSupports()}
-                className="flex items-center gap-1.5 rounded-xl bg-[#111113] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#27272A]"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>Clean Up Supports</span>
-              </button>
-            )}
-
             <button
               type="button"
-              data-testid="remove-part-btn"
-              onClick={() => viewportActions?.removeFinishedPart()}
-              className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-semibold transition ${
-                postPrintStage === 'cleaned' || !hasPrintableSupports
-                  ? 'bg-[#111113] text-white hover:bg-[#27272A]'
-                  : 'border border-[#E4E4E7] bg-white text-[#111113] hover:bg-[#F3F4F6]'
-              }`}
+              data-testid="resend-to-printer-btn"
+              onClick={() => viewportActions?.sendGcodeToPrinter()}
+              className="shrink-0 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-fg)] transition hover:opacity-90"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Remove Part &amp; Start New Print</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="postprint-export-btn"
-              onClick={() => {
-                const exportBtn = document.querySelector<HTMLButtonElement>('[data-testid="export-json-btn"]');
-                if (exportBtn) {
-                  exportBtn.click();
-                } else {
-                  document.querySelector<HTMLButtonElement>('[data-testid="export-menu-btn"]')?.click();
-                }
-              }}
-              className="flex items-center gap-1 rounded-xl border border-[#E4E4E7] bg-[#F3F4F6] px-2.5 py-1.5 text-[11px] font-medium text-[#52525B] transition hover:bg-white hover:text-[#111113]"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Inspect / Export Report</span>
+              Re-Send
             </button>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Minimal Floating Bottom Playback & Camera Bar */}
-      <div className="pointer-events-none fixed inset-x-4 bottom-3 z-20 flex justify-center">
-        <div className="pointer-events-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E4E4E7] bg-white/82 px-3 py-2 text-xs shadow-sm backdrop-blur-xl">
-          {/* Playback Controls + Speed Pill */}
+        {(overheatActive || fanOffWarningActive) && (
+          <div
+            data-testid={overheatActive ? 'overheat-warning-banner' : 'fan-off-warning-banner'}
+            className={`absolute inset-x-3 ${settingsChangedWhileActive ? 'top-14' : 'top-3'} z-20 mx-auto flex max-w-md items-center gap-2 rounded-xl border px-3 py-2 text-[11px] font-medium shadow-md backdrop-blur-md ${
+              overheatActive
+                ? 'border-red-300 bg-red-50/95 text-red-900 dark:border-red-500/40 dark:bg-red-950/85 dark:text-red-100'
+                : 'border-amber-300 bg-amber-50/95 text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/85 dark:text-amber-100'
+            }`}
+          >
+            <AlertTriangle
+              className={`h-4 w-4 shrink-0 ${overheatActive ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400'}`}
+            />
+            <span>
+              {overheatActive ? (
+                <>
+                  <strong>Overheating Detected:</strong> {poly.id} exceeds safe thermal limit (
+                  {poly.minNozzleTemp}–{poly.maxNozzleTemp}°C noz / {poly.minBedTemp}–{poly.maxBedTemp}°C
+                  bed). Structure is melting — reduce temperature!
+                </>
+              ) : (
+                <>
+                  <strong>Cooling fan is OFF:</strong> heat buildup ({Math.round(partTempC)}°C part) may
+                  cause drooping/melting on {poly.id} layers.
+                </>
+              )}
+            </span>
+          </div>
+        )}
+
+        {/* 4-Second (4000 ms) Paper Test Success Flash Notification */}
+        {paperSuccessVisible && (
+          <div
+            data-testid="paper-test-success"
+            className="absolute inset-x-4 top-14 z-30 mx-auto flex max-w-xs items-center justify-center gap-2 rounded-2xl border border-emerald-400 bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-xl"
+          >
+            <CheckCircle2 className="h-4 w-4" />
+            <span>Success — Bed Level &amp; Paper Gap Calibrated!</span>
+          </div>
+        )}
+
+        {/* Drag-and-Drop Overlay */}
+        {dragActive && (
+          <div className="pointer-events-none absolute inset-4 z-30 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#111113]/40 bg-white/80 backdrop-blur-md">
+            <UploadCloud className="mb-2 h-8 w-8 text-[#111113]" />
+            <p className="text-xs font-semibold text-[#111113]">
+              Drop 3D model or .gcode file to slice &amp; print
+            </p>
+          </div>
+        )}
+
+        {/* Cross-Section Z-Plane Slider */}
+        {cameraPreset === 'cross-section' && (
+          <div className="absolute left-1/2 top-3 z-10 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[#E4E4E7] bg-white/92 px-3 py-1 text-[11px] shadow-sm backdrop-blur-md">
+            <span className="font-medium text-[#52525B]">Z-Clip:</span>
+            <input
+              type="range"
+              min={0.4}
+              max={120}
+              step={0.4}
+              value={crossSectionHeightMm}
+              onChange={(e) => setCrossSectionHeightMm(Number.parseFloat(e.target.value))}
+              className="w-28 accent-[#111113]"
+            />
+            <span className="font-mono font-medium text-[#111113] tabular-nums">
+              {crossSectionHeightMm.toFixed(1)}mm
+            </span>
+          </div>
+        )}
+
+        {/* 3-Stage Post-Print Action Bar */}
+        {postPrintStage !== 'none' && (
+          <div
+            data-testid="post-print-bar"
+            className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex justify-center"
+          >
+            <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-2xl border border-[#E4E4E7] bg-white/95 px-3 py-2 text-xs shadow-lg backdrop-blur-xl">
+              <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[#111113]">
+                <CheckCircle2 className="h-3.5 w-3.5 text-[#111113]" />
+                {postPrintStage === 'cleaning'
+                  ? 'Detaching Supports...'
+                  : postPrintStage === 'cleaned'
+                    ? 'Supports Removed'
+                    : 'Print Complete'}
+              </span>
+
+              {postPrintStage === 'completed' && hasPrintableSupports && (
+                <button
+                  type="button"
+                  data-testid="cleanup-supports-btn"
+                  onClick={() => viewportActions?.cleanupSupports()}
+                  className="touch-target flex items-center gap-1 rounded-xl bg-[#111113] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#27272A]"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  Clean Up Supports
+                </button>
+              )}
+
+              {activeMainView !== 'finish' && (
+                <button
+                  type="button"
+                  data-testid="show-analysis-btn"
+                  onClick={() => setActiveMainView('finish')}
+                  className="touch-target flex items-center gap-1 rounded-xl border border-[#E4E4E7] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#111113] hover:bg-[#F3F4F6]"
+                >
+                  Show Analysis
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-testid="remove-part-btn"
+                onClick={() => viewportActions?.removeFinishedPart()}
+                className="touch-target flex items-center gap-1 rounded-xl border border-[#E4E4E7] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#111113] hover:bg-[#F3F4F6]"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Remove Part &amp; Start New Print
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Real-World 3D Printer Operational Machine Controls Dock */}
+      <div className="z-10 max-h-[45%] shrink-0 overflow-y-auto border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 backdrop-blur-md md:max-h-none md:overflow-visible">
+        {/* Menu Tabs: Bed Level | Temps | Extrusion | Cooling */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div
+            data-testid="printer-machine-tabs"
+            className="flex flex-wrap items-center gap-1 rounded-xl bg-[#F3F4F6] p-0.5"
+          >
+            {(
+              [
+                ['bed', 'Bed Level', Wrench],
+                ['temps', 'Temps', Flame],
+                ['extrusion', 'Extrusion', Droplets],
+                ['cooling', 'Cooling', Fan],
+              ] as const
+            ).map(([id, label, Icon]) => (
+              <button
+                key={id}
+                type="button"
+                data-testid={`machine-tab-${id}`}
+                onClick={() => setMachineTab((cur) => (cur === id ? 'none' : id))}
+                className={`touch-target flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                  machineTab === id
+                    ? 'bg-[#111113] text-white shadow-xs'
+                    : 'text-[#52525B] hover:text-[#111113]'
+                }`}
+              >
+                <Icon className="h-3 w-3" />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1.5 font-mono text-[10px] text-[#52525B] tabular-nums">
+            <span>
+              N:{Math.round(nozzleTempActual)}/{slicer.nozzleTempC}°C
+            </span>
+            <span>·</span>
+            <span>
+              B:{Math.round(bedTempActual)}/{slicer.bedTempC}°C
+            </span>
+            <span>·</span>
+            <span>Fan:{slicer.fanPercent}%</span>
+          </div>
+        </div>
+
+        {/* Active Machine Control Drawer Content */}
+        {machineTab === 'bed' && (
+          <div className="mt-2 grid gap-2 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-2.5 sm:grid-cols-2">
+            <div className="space-y-2">
+              <div className="grid grid-cols-3 gap-1">
+                <button
+                  type="button"
+                  data-testid="home-g28-btn"
+                  onClick={() => viewportActions?.runCalibration('home')}
+                  className="rounded-lg border border-[#E4E4E7] bg-white py-1.5 text-[11px] font-semibold text-[#111113] hover:bg-[#F3F4F6]"
+                >
+                  Home (G28)
+                </button>
+                <button
+                  type="button"
+                  data-testid="probe-g29-btn"
+                  onClick={() => viewportActions?.runCalibration('g29_probe')}
+                  className="rounded-lg border border-[#E4E4E7] bg-white py-1.5 text-[11px] font-semibold text-[#111113] hover:bg-[#F3F4F6]"
+                >
+                  Probe (G29)
+                </button>
+                <button
+                  type="button"
+                  data-testid="paper-test-verify-btn"
+                  onClick={() => {
+                    viewportActions?.runCalibration('manual_level');
+                    setMachineConfig({ zOffsetMm: 0.0 });
+                    triggerPaperTestSuccess();
+                  }}
+                  className="rounded-lg bg-[#111113] py-1.5 text-[11px] font-semibold text-white hover:bg-[#27272A]"
+                >
+                  Paper Test
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-1 text-[10px]">
+                <span className="text-[#52525B]">Z-Offset ({machine.zOffsetMm.toFixed(2)}mm)</span>
+                <div className="flex gap-1">
+                  <button
+                    type="button"
+                    data-testid="zoffset-down-btn"
+                    onClick={() => stepZOffset(-0.02)}
+                    className="rounded border border-[#E4E4E7] bg-white px-2 py-0.5 font-mono"
+                  >
+                    -0.02
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="zoffset-up-btn"
+                    onClick={() => stepZOffset(0.02)}
+                    className="rounded border border-[#E4E4E7] bg-white px-2 py-0.5 font-mono"
+                  >
+                    +0.02
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-6 gap-1 font-mono text-[10px]">
+                {(['X', 'Y', 'Z'] as const).flatMap((axis) => [
+                  <button
+                    key={`${axis}-`}
+                    type="button"
+                    data-testid={`jog-${axis}-minus`}
+                    onClick={() => viewportActions?.jogAxis(axis, -10)}
+                    className="rounded border border-[#E4E4E7] bg-white py-1 text-[#52525B] hover:text-[#111113]"
+                  >
+                    -{axis}
+                  </button>,
+                  <button
+                    key={`${axis}+`}
+                    type="button"
+                    data-testid={`jog-${axis}-10`}
+                    onClick={() => viewportActions?.jogAxis(axis, 10)}
+                    className="rounded border border-[#E4E4E7] bg-white py-1 text-[#52525B] hover:text-[#111113]"
+                  >
+                    +{axis}
+                  </button>,
+                ])}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  ['frontLeftMm', 'FL Corner'],
+                  ['frontRightMm', 'FR Corner'],
+                  ['backLeftMm', 'BL Corner'],
+                  ['backRightMm', 'BR Corner'],
+                ] as const
+              ).map(([corner, label]) => (
+                <label key={corner} className="block text-[10px] text-[#52525B]">
+                  <div className="flex justify-between">
+                    <span>{label}</span>
+                    <span className="font-mono tabular-nums">
+                      {machine.bedCornerOffsets[corner].toFixed(2)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-0.4}
+                    max={0.4}
+                    step={0.02}
+                    value={machine.bedCornerOffsets[corner]}
+                    onChange={(e) => setBedCornerOffset(corner, Number.parseFloat(e.target.value))}
+                    className="w-full accent-[#111113]"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {machineTab === 'temps' && (
+          <div className="mt-2 grid gap-3 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-2.5 sm:grid-cols-2">
+            <label className="block">
+              <div className="flex justify-between text-[11px] font-medium text-[#111113]">
+                <span>Head (Nozzle) Temp Target</span>
+                <span className="font-mono tabular-nums">
+                  {slicer.nozzleTempC}°C (Safe {poly.minNozzleTemp}–{poly.maxNozzleTemp}°C)
+                </span>
+              </div>
+              <input
+                type="range"
+                data-testid="live-nozzle-temp-slider"
+                min={0}
+                max={290}
+                step={5}
+                value={slicer.nozzleTempC}
+                onChange={(e) => {
+                  const val = Number.parseInt(e.target.value, 10);
+                  setSlicerParam('nozzleTempC', val);
+                  viewportActions?.sendLiveControls({ nozzleTempTarget: val });
+                }}
+                className="mt-1 w-full accent-[#111113]"
+              />
+            </label>
+            <label className="block">
+              <div className="flex justify-between text-[11px] font-medium text-[#111113]">
+                <span>Heated Bed Temp Target</span>
+                <span className="font-mono tabular-nums">
+                  {slicer.bedTempC}°C (Safe {poly.minBedTemp}–{poly.maxBedTemp}°C)
+                </span>
+              </div>
+              <input
+                type="range"
+                data-testid="live-bed-temp-slider"
+                min={0}
+                max={135}
+                step={5}
+                value={slicer.bedTempC}
+                onChange={(e) => {
+                  const val = Number.parseInt(e.target.value, 10);
+                  setSlicerParam('bedTempC', val);
+                  viewportActions?.sendLiveControls({ bedTempTarget: val });
+                }}
+                className="mt-1 w-full accent-[#111113]"
+              />
+            </label>
+          </div>
+        )}
+
+        {machineTab === 'extrusion' && (
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-2.5">
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                data-testid="extrude-load-btn"
+                onClick={() => {
+                  setFilamentLoaded(true);
+                  viewportActions?.runExtrudeAction('load', 40);
+                }}
+                className="rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1 text-[11px] font-medium text-[#111113] hover:bg-[#F3F4F6]"
+              >
+                Load Filament ({filamentLoaded ? 'Loaded' : 'Empty'})
+              </button>
+              <button
+                type="button"
+                data-testid="extrude-unload-btn"
+                onClick={() => {
+                  setFilamentLoaded(false);
+                  viewportActions?.runExtrudeAction('unload', 40);
+                }}
+                className="rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1 text-[11px] font-medium text-[#111113] hover:bg-[#F3F4F6]"
+              >
+                Unload
+              </button>
+              <button
+                type="button"
+                data-testid="extrude-purge-btn"
+                onClick={() => viewportActions?.runExtrudeAction('extrude', 10)}
+                className="rounded-lg bg-[#111113] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#27272A]"
+              >
+                Extrude +10mm
+              </button>
+              <button
+                type="button"
+                data-testid="extrude-retract-btn"
+                onClick={() => viewportActions?.runExtrudeAction('retract', 10)}
+                className="rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1 text-[11px] font-medium text-[#111113] hover:bg-[#F3F4F6]"
+              >
+                Retract -10mm
+              </button>
+            </div>
+            <label className="flex min-w-[160px] items-center gap-2 text-[11px]">
+              <span className="font-medium text-[#111113]">Flow:</span>
+              <input
+                type="range"
+                min={80}
+                max={120}
+                step={2}
+                value={machine.extrusionFlowPercent}
+                onChange={(e) => {
+                  const val = Number.parseInt(e.target.value, 10);
+                  setMachineConfig({ extrusionFlowPercent: val });
+                  viewportActions?.sendLiveControls({ flowRatePercent: val });
+                }}
+                className="w-24 accent-[#111113]"
+              />
+              <span className="font-mono tabular-nums">{machine.extrusionFlowPercent}%</span>
+            </label>
+          </div>
+        )}
+
+        {machineTab === 'cooling' && (
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-2.5">
+            <label className="flex flex-1 items-center gap-2 text-[11px]">
+              <span className="font-medium text-[#111113]">Part Cooling Fan:</span>
+              <input
+                type="range"
+                data-testid="live-fan-slider"
+                min={0}
+                max={100}
+                step={5}
+                value={slicer.fanPercent}
+                onChange={(e) => {
+                  const val = Number.parseInt(e.target.value, 10);
+                  setSlicerParam('fanPercent', val);
+                  viewportActions?.sendLiveControls({ fanPercent: val });
+                }}
+                className="max-w-[220px] flex-1 accent-[#111113]"
+              />
+              <span className="font-mono font-semibold tabular-nums">{slicer.fanPercent}%</span>
+            </label>
+            <div className="flex gap-1">
+              {[0, 50, 100].map((pct) => (
+                <button
+                  key={pct}
+                  type="button"
+                  onClick={() => {
+                    setSlicerParam('fanPercent', pct);
+                    viewportActions?.sendLiveControls({ fanPercent: pct });
+                  }}
+                  className={`rounded-lg border px-2.5 py-1 text-[10px] font-semibold ${
+                    slicer.fanPercent === pct
+                      ? 'border-[#111113] bg-[#111113] text-white'
+                      : 'border-[#E4E4E7] bg-white text-[#52525B]'
+                  }`}
+                >
+                  {pct === 0 ? 'Off' : `${pct}%`}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Print Playback, Speed, Layer Scrubber & Camera Bar */}
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               data-testid="bottom-play-btn"
               onClick={() => viewportActions?.setPlayback(!playing, speedMultiplier)}
-              className="flex h-7 items-center gap-1 rounded-lg bg-[#111113] px-2.5 text-[11px] font-semibold text-white transition hover:bg-[#27272A]"
+              className="touch-target flex h-8 items-center gap-1 rounded-xl bg-[#111113] px-3 text-[11px] font-semibold text-white hover:bg-[#27272A]"
             >
-              {playing ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3 fill-current" />}
-              <span>{playing ? 'Pause' : 'Play'}</span>
+              {playing ? (
+                <>
+                  <Pause className="h-3 w-3" />
+                  <span>Pause</span>
+                </>
+              ) : (
+                <>
+                  <Play className="h-3 w-3 fill-current" />
+                  <span>Start</span>
+                </>
+              )}
             </button>
+
             <button
               type="button"
               data-testid="abort-print-btn"
@@ -896,22 +1509,29 @@ export function ViewportPane() {
                 useLabStore.setState({
                   lifecycleState: SimLifecycleState.IDLE,
                   postPrintStage: 'none',
+                  activeMainView: 'studio',
+                  endAnalysisFloating: false,
                   currentLayer: 0,
+                  maxMeltSeverityRecorded: 0,
+                  meltSeverity: 0,
+                  heatBuildupSeverity: 0,
+                  maxHeatBuildupRecorded: 0,
+                  partTempC: 24,
                 });
               }}
-              className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#E4E4E7] bg-white text-[#52525B] transition hover:bg-[#F3F4F6] hover:text-[#111113]"
+              className="touch-target flex h-8 w-8 items-center justify-center rounded-xl border border-[#E4E4E7] bg-white text-[#52525B] hover:bg-[#F3F4F6] hover:text-[#111113]"
             >
               <Square className="h-3 w-3 fill-current" />
             </button>
 
-            <div className="ml-1 flex items-center rounded-lg bg-[#F3F4F6] p-0.5">
+            <div className="flex items-center rounded-xl bg-[#F3F4F6] p-0.5">
               {SPEED_OPTIONS.map((spd) => (
                 <button
                   key={spd}
                   type="button"
                   data-testid={`speed-${spd}x`}
                   onClick={() => viewportActions?.setPlayback(playing, spd)}
-                  className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums transition ${
+                  className={`rounded-lg px-2 py-1 font-mono text-[10px] font-medium tabular-nums transition ${
                     speedMultiplier === spd
                       ? 'bg-[#111113] text-white'
                       : 'text-[#52525B] hover:text-[#111113]'
@@ -923,8 +1543,7 @@ export function ViewportPane() {
             </div>
           </div>
 
-          {/* Layer Scrubber + ETA */}
-          <div className="flex min-w-[180px] flex-1 items-center gap-2.5">
+          <div className="flex min-w-[160px] flex-1 items-center gap-2">
             <span className="shrink-0 font-mono text-[11px] font-medium text-[#111113] tabular-nums">
               Layer {currentLayer} / {totalLayers}
             </span>
@@ -939,7 +1558,7 @@ export function ViewportPane() {
             />
             <span
               data-testid="lifecycle-label"
-              className="hidden md:inline-block shrink-0 rounded-md border border-[#E4E4E7] bg-[#F3F4F6] px-2 py-0.5 text-[10px] font-medium text-[#111113]"
+              className="hidden sm:inline-block shrink-0 rounded-md border border-[#E4E4E7] bg-[#F3F4F6] px-2 py-0.5 text-[10px] font-medium text-[#111113]"
             >
               {LIFECYCLE_LABELS[lifecycleState]}
             </span>
@@ -949,14 +1568,13 @@ export function ViewportPane() {
             </span>
           </div>
 
-          {/* Camera Preset Pills + Optional OFF-by-Default Ghost Reference */}
           <div className="flex items-center gap-1">
-            <Camera className="mr-0.5 h-3.5 w-3.5 text-[#71717A]" />
+            <Camera className="mr-0.5 hidden h-3.5 w-3.5 text-[#71717A] sm:block" />
             {CAMERA_PRESETS.map((preset) => (
               <button
                 key={preset.id}
                 type="button"
-                data-testid={`camera-preset-${preset.id}`}
+                data-testid={`camera-${preset.id}`}
                 onClick={() => setCameraPreset(preset.id)}
                 className={`rounded-lg px-2 py-1 text-[10px] font-medium transition ${
                   cameraPreset === preset.id
@@ -973,38 +1591,19 @@ export function ViewportPane() {
                 type="button"
                 data-testid="ghost-reference-toggle"
                 onClick={() => setGhostReferenceEnabled(!ghostReferenceEnabled)}
-                title="Toggle Faint Target Ghost Silhouette"
-                className={`ml-1 flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-medium transition ${
+                className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-medium ${
                   ghostReferenceEnabled
                     ? 'border-[#111113] bg-[#111113] text-white'
-                    : 'border-[#E4E4E7] bg-white text-[#71717A] hover:text-[#111113]'
+                    : 'border-[#E4E4E7] bg-white text-[#71717A]'
                 }`}
               >
-                {ghostReferenceEnabled ? (
-                  <Eye className="h-3 w-3" />
-                ) : (
-                  <EyeOff className="h-3 w-3" />
-                )}
-                <span className="hidden sm:inline">Ghost</span>
+                {ghostReferenceEnabled ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                <span>Ghost</span>
               </button>
             )}
-
-            <button
-              type="button"
-              data-testid="toggle-travel-filter"
-              onClick={() => setVisibilityFilter('travel', !visibility.travel)}
-              title="Toggle Travel Path Lines"
-              className={`ml-0.5 rounded-lg border px-2 py-1 text-[10px] font-medium transition ${
-                visibility.travel
-                  ? 'border-[#111113] bg-[#F3F4F6] text-[#111113]'
-                  : 'border-transparent text-[#71717A] hover:bg-[#F3F4F6]'
-              }`}
-            >
-              Travel
-            </button>
           </div>
         </div>
       </div>
     </section>
   );
-}
+});

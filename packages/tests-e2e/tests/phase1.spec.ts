@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-test('Phase 1: Light studio UI, 3D printer rig, sample model loading, overhang analysis, camera presets & axis jog', async ({
+test('Phase 1: Dual-viewport studio UI, 3D printer rig, sample model loading, camera presets & axis jog', async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -11,31 +11,26 @@ test('Phase 1: Light studio UI, 3D printer rig, sample model loading, overhang a
     errors.push(err.message);
   });
 
+  await page.addInitScript(() => localStorage.setItem('vlab_tutorial_completed', 'true'));
   await page.goto('/');
 
-  // Renderer initializes (WebGPU or WebGL2 fallback) and full-bleed canvas renders
   await expect(page.getByTestId('renderer-badge')).toHaveText(/webgpu|webgl2/i, { timeout: 15000 });
-  const canvasCount = await page.getByTestId('viewport-canvas-container').locator('canvas').count();
-  expect(canvasCount).toBe(1);
+  expect(await page.getByTestId('model-studio-canvas').locator('canvas').count()).toBe(1);
+  expect(await page.getByTestId('viewport-canvas-container').locator('canvas').count()).toBe(1);
 
-  // Switch sample model in Simple tab and check overhang metric & manual jog under Advanced tab
   await page.getByTestId('sample-model-selector').selectOption('overhang-test');
-  await page.getByTestId('tab-advanced').click();
-  await expect(page.getByTestId('overhang-ratio-readout')).not.toHaveText('Overhang 0.0%', {
-    timeout: 10000,
-  });
 
-  // Switch camera presets cleanly
-  await page.getByTestId('camera-preset-nozzle').click();
-  await page.getByTestId('camera-preset-cross-section').click();
+  // Switch camera presets cleanly inside Printer Viewport
+  await page.getByTestId('camera-nozzle').click();
+  await page.getByTestId('camera-cross-section').click();
   await expect(page.getByText('Z-Clip:')).toBeVisible();
-  await page.getByTestId('camera-preset-isometric').click();
+  await page.getByTestId('camera-isometric').click();
 
-  // Jog X axis manually inside Advanced tab
+  // Jog X axis inside Printer Bed Level menu
+  await page.getByTestId('machine-tab-bed').click();
   await page.getByTestId('jog-X-10').click();
   await expect(page.getByText(/XYZ \(120\.0, 110\.0, 15\.0\)/)).toBeVisible();
 
-  // Toggle AI Lab Tutor drawer cleanly
   await page.getByTestId('toggle-ai-drawer').click();
   await expect(page.getByText('Guardrailed AI Lab Assistant')).toBeVisible();
 

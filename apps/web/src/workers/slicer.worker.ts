@@ -84,7 +84,24 @@ self.onmessage = async (event: MessageEvent<SlicerRequest>) => {
       if (myJobId !== latestJobId || activeAbortId === msg.requestId) return;
       activeAbortId = null;
 
-      const repaired = tryRepairWithManifold(msg.positions, msg.indices);
+      const rawTriCount = Math.floor(msg.indices.length / 3);
+      self.postMessage({
+        type: 'SLICE_PROGRESS',
+        requestId: msg.requestId,
+        jobId: myJobId,
+        stage: 'preparing',
+        progress: 0.08,
+        detail:
+          rawTriCount > 120_000
+            ? `Aligning ${(rawTriCount / 1000).toFixed(0)}k triangles in WASM...`
+            : 'Repairing & aligning mesh...',
+      } satisfies SlicerResponse);
+
+      // Above 120k triangles, bypass JS manifold heap duplication and let Rust mesh_repair run directly
+      const repaired =
+        rawTriCount <= 120_000
+          ? tryRepairWithManifold(msg.positions, msg.indices)
+          : { positions: msg.positions, indices: msg.indices, repairedByManifold: false };
       if (myJobId !== latestJobId || activeAbortId === msg.requestId) return;
       const report = validate_and_align_mesh(
         repaired.positions,
@@ -96,6 +113,15 @@ self.onmessage = async (event: MessageEvent<SlicerRequest>) => {
         overhang_ratio: number;
         bounds: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } };
       };
+
+      self.postMessage({
+        type: 'SLICE_PROGRESS',
+        requestId: msg.requestId,
+        jobId: myJobId,
+        stage: 'slicing',
+        progress: 0.16,
+        detail: 'Running O(N+K) sweep-line & RDP contour simplification...',
+      } satisfies SlicerResponse);
 
       self.postMessage({
         type: 'SLICE_REPAIRED_MESH',
@@ -125,6 +151,7 @@ self.onmessage = async (event: MessageEvent<SlicerRequest>) => {
           topBottomLayers: msg.params.topBottomLayers,
           infillDensityPercent: msg.params.infillDensityPercent,
           infillPattern: msg.params.infillPattern,
+          infillAngleDeg: msg.params.infillAngleDeg ?? 45,
           printSpeedMmS: msg.params.printSpeedMmS,
           travelSpeedMmS: msg.params.travelSpeedMmS,
           firstLayerSpeedMmS: msg.params.firstLayerSpeedMmS,
@@ -133,9 +160,11 @@ self.onmessage = async (event: MessageEvent<SlicerRequest>) => {
           fanPercent: msg.params.fanPercent,
           retractionDistanceMm: msg.params.retractionDistanceMm,
           retractionSpeedMmS: msg.params.retractionSpeedMmS,
-          adhesionType: msg.params.adhesionType,
-          brimWidthMm: msg.params.brimWidthMm,
+          adhesionType: 'none',
+          brimWidthMm: 0,
           supportsEnabled: msg.params.supportsEnabled,
+          supportStyle: msg.params.supportStyle ?? 'tree',
+          supportDensityPercent: msg.params.supportDensityPercent ?? 20,
           overhangThresholdDeg: msg.params.overhangThresholdDeg,
           treeBranchAngleDeg: msg.params.treeBranchAngleDeg,
           treeMergeDistanceMm: msg.params.treeMergeDistanceMm,
@@ -162,7 +191,7 @@ self.onmessage = async (event: MessageEvent<SlicerRequest>) => {
             type: 'SLICE_BATCH',
             requestId: msg.requestId,
             jobId: myJobId,
-            progress: batch.progress,
+            progress: Math.max(0.2, batch.progress),
             totalLayers: batch.totalLayers,
             treeBranches: {
               layerStart: batch.layerStart,
@@ -195,9 +224,7 @@ self.onmessage = async (event: MessageEvent<SlicerRequest>) => {
           ? 1.04
           : msg.params.polymer === 'PETG'
             ? 1.27
-            : msg.params.polymer === 'TPU'
-              ? 1.21
-              : 1.24;
+            : 1.24;
       const estGrams = ((summary.estimatedFilamentMm * filamentAreaMm2) / 1000) * density;
 
       self.postMessage({

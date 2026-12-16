@@ -99,10 +99,12 @@ describe('@lab/protocol', () => {
     expect(bead.defectMetric).toBeCloseTo(0.25, 2);
   });
 
-  it('exposes calibrated polymer glass-transition temperatures', () => {
+  it('exposes calibrated polymer glass-transition temperatures and overheat limits', () => {
     expect(POLYMER_PROFILES.PLA.tgCelsius).toBe(60);
+    expect(POLYMER_PROFILES.PLA.overheatNozzleTemp).toBe(230);
     expect(POLYMER_PROFILES.PETG.tgCelsius).toBe(80);
+    expect(POLYMER_PROFILES.PETG.overheatNozzleTemp).toBe(260);
     expect(POLYMER_PROFILES.ABS.tgCelsius).toBe(105);
-    expect(POLYMER_PROFILES.TPU.tgCelsius).toBe(-20);
+    expect(POLYMER_PROFILES.ABS.overheatBedTemp).toBe(120);
   });
 });

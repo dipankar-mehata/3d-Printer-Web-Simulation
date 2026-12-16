@@ -20,6 +20,14 @@ pub struct TreeBranchSegment {
     pub layer_index: usize,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SupportStyle {
+    #[default]
+    Tree,
+    Standard,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TreeSupportConfig {
     pub max_lean_angle_deg: f32,
@@ -27,6 +35,14 @@ pub struct TreeSupportConfig {
     pub tip_diameter_mm: f32,
     pub base_flare_diameter_mm: f32,
     pub overhang_threshold_deg: f32,
+    #[serde(default)]
+    pub support_style: SupportStyle,
+    #[serde(default = "default_density")]
+    pub support_density_percent: f32,
+}
+
+fn default_density() -> f32 {
+    20.0
 }
 
 impl Default for TreeSupportConfig {
@@ -37,6 +53,8 @@ impl Default for TreeSupportConfig {
             tip_diameter_mm: 1.4,
             base_flare_diameter_mm: 5.5,
             overhang_threshold_deg: 45.0,
+            support_style: SupportStyle::Tree,
+            support_density_percent: 20.0,
         }
     }
 }
@@ -248,17 +266,29 @@ pub fn generate_tree_supports(
     max_x += pad;
     max_y += pad;
 
-    // Precompute O(1) 2D clearance SDF per layer (2.0 mm cell size for rapid browser execution)
-    let sdf_cell = ((max_x - min_x).max(max_y - min_y) / 64.0).clamp(1.25, 2.5);
+    // Precompute O(1) 2D clearance SDF per layer (coarse 1.5-3.2 mm grid for rapid browser execution)
+    let target_cells = if num_layers > 200 || indices.len() > 250_000 {
+        44.0
+    } else {
+        60.0
+    };
+    let sdf_cell = ((max_x - min_x).max(max_y - min_y) / target_cells).clamp(1.35, 3.2);
     let sdfs: Vec<LayerSdfGrid> = slices
         .iter()
         .map(|s| LayerSdfGrid::from_contours(&s.contours, min_x, min_y, max_x, max_y, sdf_cell))
         .collect();
 
     // Step 1: Identify overhang tips per layer via both Clipper2 unsupported island delta & overhang normals
-    let mut layer_tips: Vec<Vec<Point2>> = vec![Vec::new(); num_layers];
-    let tip_spacing = (config.tip_diameter_mm * 2.6).max(3.6);
-    let support_offset_px = (line_width_mm * 0.85) as f64 * CLIP_SCALE;
+    // using an O(1) 2D spatial hash grid so heavy meshes stay O(N + grid).
+    let mut spawn_at_layer: Vec<Vec<Point2>> = vec![Vec::new(); num_layers];
+    let mut spawn_grid: Vec<std::collections::HashSet<(i32, i32)>> =
+        vec![std::collections::HashSet::new(); num_layers];
+    let density_scale = (20.0 / config.support_density_percent.clamp(5.0, 80.0)).clamp(0.45, 2.2);
+    let tip_spacing = (config.tip_diameter_mm * 2.6 * density_scale).clamp(2.8, 12.0);
+    let inv_tip_cell = 1.0 / (tip_spacing * 0.85);
+    let overhang_tan = config.overhang_threshold_deg.clamp(10.0, 80.0).to_radians().tan();
+    let support_offset_px =
+        (layer_height_mm * overhang_tan).max(line_width_mm * 0.45) as f64 * CLIP_SCALE;
 
     for l in 1..num_layers {
         let cur_paths = contours_to_paths64(&slices[l].contours);
@@ -275,6 +305,7 @@ pub fn generate_tree_supports(
             0.0,
         );
         let unsupported = difference_64(&cur_paths, &supported_footprint, FillRule::NonZero);
+        let top_l = l - 1;
 
         for poly in &unsupported {
             let (bx0, by0, bx1, by1) = path64_bbox(poly);
@@ -282,8 +313,11 @@ pub fn generate_tree_supports(
             while y <= by1 {
                 let mut x = bx0 + tip_spacing * 0.5;
                 while x <= bx1 {
-                    if point_in_path64(x, y, poly) {
-                        layer_tips[l].push(Point2 { x, y });
+                    if point_in_path64(x, y, poly) && sdfs[top_l].signed_distance(x, y) > -0.05 {
+                        let key = ((x * inv_tip_cell).floor() as i32, (y * inv_tip_cell).floor() as i32);
+                        if spawn_grid[top_l].insert(key) {
+                            spawn_at_layer[top_l].push(Point2 { x, y });
+                        }
                     }
                     x += tip_spacing;
                 }
@@ -292,7 +326,7 @@ pub fn generate_tree_supports(
         }
     }
 
-    // Also include downward-facing overhang triangle centroids if sparse
+    // Include downward-facing overhang triangle centroids via O(1) spatial hashing per layer
     let cos_limit = (90.0f32 - config.overhang_threshold_deg.clamp(10.0, 80.0))
         .to_radians()
         .cos();
@@ -304,6 +338,10 @@ pub fn generate_tree_supports(
         let p0 = [positions[i0 * 3], positions[i0 * 3 + 1], positions[i0 * 3 + 2]];
         let p1 = [positions[i1 * 3], positions[i1 * 3 + 1], positions[i1 * 3 + 2]];
         let p2 = [positions[i2 * 3], positions[i2 * 3 + 1], positions[i2 * 3 + 2]];
+        let cz = (p0[2] + p1[2] + p2[2]) / 3.0;
+        if cz <= layer_height_mm * 2.0 {
+            continue;
+        }
         let ux = p1[0] - p0[0];
         let uy = p1[1] - p0[1];
         let uz = p1[2] - p0[2];
@@ -313,45 +351,52 @@ pub fn generate_tree_supports(
         let nx = uy * vz - uz * vy;
         let ny = uz * vx - ux * vz;
         let nz = ux * vy - uy * vx;
-        let len = (nx * nx + ny * ny + nz * nz).sqrt();
-        if len < 1e-6 {
+        let len2 = nx * nx + ny * ny + nz * nz;
+        if len2 < 1e-12 {
             continue;
         }
-        let cz = (p0[2] + p1[2] + p2[2]) / 3.0;
-        if -nz / len > cos_limit && cz > layer_height_mm * 2.0 {
+        if nz < 0.0 && (-nz) > cos_limit * len2.sqrt() {
             let cx = (p0[0] + p1[0] + p2[0]) / 3.0;
             let cy = (p0[1] + p1[1] + p2[1]) / 3.0;
-            let l_idx = ((cz / layer_height_mm).floor() as usize).clamp(1, num_layers - 1);
-            let too_close = layer_tips[l_idx]
-                .iter()
-                .any(|pt| (pt.x - cx).powi(2) + (pt.y - cy).powi(2) < (tip_spacing * 0.8).powi(2));
-            if !too_close {
-                layer_tips[l_idx].push(Point2 { x: cx, y: cy });
+            let top_l = (((cz / layer_height_mm) - 1.0).floor() as isize)
+                .clamp(0, num_layers as isize - 2) as usize;
+            let key = ((cx * inv_tip_cell).floor() as i32, (cy * inv_tip_cell).floor() as i32);
+            if !spawn_grid[top_l].contains(&key) && sdfs[top_l].signed_distance(cx, cy) > 0.1 {
+                spawn_grid[top_l].insert(key);
+                spawn_at_layer[top_l].push(Point2 { x: cx, y: cy });
             }
         }
     }
 
-    // Step 2: Top-down branch growth with <= 45 deg lean angle and Rahm area-weighted merging
-    let lean_rad = config.max_lean_angle_deg.clamp(5.0, 45.0).to_radians();
+    // Step 2: Top-down branch growth down to the build plate (z = 0.0) or onto lower model surfaces.
+    let effective_lean = if config.support_style == SupportStyle::Standard {
+        0.5f32
+    } else {
+        config.max_lean_angle_deg.clamp(5.0, 45.0)
+    };
+    let lean_rad = effective_lean.to_radians();
     let max_lateral_step = layer_height_mm * lean_rad.tan();
     let base_tip_r = (config.tip_diameter_mm * 0.5).max(0.45);
-    let base_flare_r = (config.base_flare_diameter_mm * 0.5).max(1.5);
+    let base_flare_r = if config.support_style == SupportStyle::Standard {
+        base_tip_r * 1.15
+    } else {
+        (config.base_flare_diameter_mm * 0.5).max(1.5)
+    };
 
     let mut branches: Vec<ActiveBranch> = Vec::new();
     let mut segments: Vec<TreeBranchSegment> = Vec::new();
     let mut layer_toolpaths: Vec<Vec<ToolpathSegment>> = vec![Vec::new(); num_layers];
     let mut total_tips = 0usize;
 
-    for l in (1..num_layers).rev() {
-        let z_hi = slices[l].z_mm;
-        let z_lo = slices[l - 1].z_mm;
+    for k in (0..num_layers - 1).rev() {
+        let z_cur = slices[k].z_mm;
 
-        // Spawn new tips at layer l (avoiding overlap with existing branches)
-        for tip in &layer_tips[l] {
+        // Spawn new support tips ending cleanly 1x layer height below their overhang at z_cur
+        for tip in &spawn_at_layer[k] {
             let near_existing = branches
                 .iter()
                 .any(|b| (b.x - tip.x).powi(2) + (b.y - tip.y).powi(2) < (tip_spacing * 0.65).powi(2));
-            if !near_existing {
+            if !near_existing && sdfs[k].signed_distance(tip.x, tip.y) > -0.15 {
                 total_tips += 1;
                 branches.push(ActiveBranch {
                     x: tip.x,
@@ -361,108 +406,170 @@ pub fn generate_tree_supports(
             }
         }
 
-        // Grow each branch down one layer while avoiding model SDF boundary
-        let sdf_below = &sdfs[l - 1];
-        for b in &mut branches {
-            let old_x = b.x;
-            let old_y = b.y;
-            let old_r = b.radius;
+        let mut surviving: Vec<ActiveBranch> = Vec::with_capacity(branches.len());
 
-            let clearance = sdf_below.signed_distance(old_x, old_y);
-            let min_clear = old_r + 0.9;
-            let mut next_x = old_x;
-            let mut next_y = old_y;
-            if clearance < min_clear {
-                let (gx, gy) = sdf_below.outward_gradient(old_x, old_y);
-                let push = (min_clear - clearance).min(max_lateral_step);
-                next_x += gx * push;
-                next_y += gy * push;
-            }
+        for b in &branches {
+            let ring_r = if k == 0 { base_flare_r } else { b.radius };
 
-            // Gentle trunk flare near build plate (bottom 4 layers)
-            let flare_r = if l <= 4 {
-                (old_r + (base_flare_r - old_r) * (1.0 - (l - 1) as f32 / 4.0) * 0.35).min(base_flare_r)
+            // Emit printable support toolpath at layer k (square pillars for Standard, cylindrical rings for Tree)
+            let (ring_sides, angle_offset) = if config.support_style == SupportStyle::Standard {
+                (4usize, std::f32::consts::FRAC_PI_4)
+            } else if ring_r > 1.2 {
+                (10usize, 0.0)
             } else {
-                (old_r + 0.015).min(2.6)
+                (7usize, 0.0)
             };
-
-            segments.push(TreeBranchSegment {
-                x0: old_x,
-                y0: old_y,
-                z0: z_hi,
-                r0: old_r,
-                x1: next_x,
-                y1: next_y,
-                z1: z_lo,
-                r1: flare_r,
-                layer_index: l - 1,
-            });
-
-            // Printable cylindrical support ring at layer l - 1
-            let ring_sides = if flare_r > 1.2 { 10 } else { 7 };
             for s in 0..ring_sides {
-                let a0 = (s as f32 / ring_sides as f32) * std::f32::consts::TAU;
-                let a1 = ((s + 1) as f32 / ring_sides as f32) * std::f32::consts::TAU;
-                layer_toolpaths[l - 1].push(ToolpathSegment {
-                    x0: next_x + a0.cos() * flare_r,
-                    y0: next_y + a0.sin() * flare_r,
-                    z0: z_lo,
-                    x1: next_x + a1.cos() * flare_r,
-                    y1: next_y + a1.sin() * flare_r,
-                    z1: z_lo,
+                let a0 = angle_offset + (s as f32 / ring_sides as f32) * std::f32::consts::TAU;
+                let a1 = angle_offset + ((s + 1) as f32 / ring_sides as f32) * std::f32::consts::TAU;
+                layer_toolpaths[k].push(ToolpathSegment {
+                    x0: b.x + a0.cos() * ring_r,
+                    y0: b.y + a0.sin() * ring_r,
+                    z0: z_cur,
+                    x1: b.x + a1.cos() * ring_r,
+                    y1: b.y + a1.sin() * ring_r,
+                    z1: z_cur,
                     width_mm: line_width_mm,
                     height_mm: layer_height_mm,
                     speed_mm_s: support_speed_mm_s,
                     feature: FeatureType::Support,
-                    layer_idx: l - 1,
+                    layer_idx: k,
                 });
             }
 
-            b.x = next_x;
-            b.y = next_y;
-            b.radius = flare_r;
-        }
-
-        // Rahm area-weighted branch merging
-        let merge_r2 = config.merge_distance_mm.powi(2);
-        let mut merged_away = vec![false; branches.len()];
-        let mut next_branches: Vec<ActiveBranch> = Vec::with_capacity(branches.len());
-
-        for i in 0..branches.len() {
-            if merged_away[i] {
+            if k == 0 {
+                // Ground bottom-most foot cleanly onto the build plate (strict z = 0.0)
+                segments.push(TreeBranchSegment {
+                    x0: b.x,
+                    y0: b.y,
+                    z0: z_cur,
+                    r0: b.radius,
+                    x1: b.x,
+                    y1: b.y,
+                    z1: 0.0,
+                    r1: base_flare_r,
+                    layer_index: 0,
+                });
                 continue;
             }
-            let mut acc_x = branches[i].x * branches[i].radius.powi(2);
-            let mut acc_y = branches[i].y * branches[i].radius.powi(2);
-            let mut acc_area = branches[i].radius.powi(2);
 
-            for j in (i + 1)..branches.len() {
-                if merged_away[j] {
+            let z_below = slices[k - 1].z_mm;
+            let sdf_below = &sdfs[k - 1];
+            let clearance = sdf_below.signed_distance(b.x, b.y);
+
+            if config.support_style == SupportStyle::Standard {
+                // Standard pillars terminate cleanly on top of lower model surfaces rather than piercing through
+                if clearance < -0.15 {
                     continue;
                 }
-                let d2 = (branches[i].x - branches[j].x).powi(2)
-                    + (branches[i].y - branches[j].y).powi(2);
-                if d2 <= merge_r2 {
-                    // Only merge if resulting midpoint stays outside model clearance
-                    let wj = branches[j].radius.powi(2);
-                    let cand_x = (acc_x + branches[j].x * wj) / (acc_area + wj);
-                    let cand_y = (acc_y + branches[j].y * wj) / (acc_area + wj);
-                    if sdf_below.signed_distance(cand_x, cand_y) > 0.4 {
-                        merged_away[j] = true;
-                        acc_x += branches[j].x * wj;
-                        acc_y += branches[j].y * wj;
-                        acc_area += wj;
+                let next_r = if k <= 4 {
+                    (b.radius + (base_flare_r - b.radius) * 0.15).min(base_flare_r)
+                } else {
+                    b.radius
+                };
+                segments.push(TreeBranchSegment {
+                    x0: b.x,
+                    y0: b.y,
+                    z0: z_cur,
+                    r0: b.radius,
+                    x1: b.x,
+                    y1: b.y,
+                    z1: z_below,
+                    r1: next_r,
+                    layer_index: k - 1,
+                });
+                surviving.push(ActiveBranch {
+                    x: b.x,
+                    y: b.y,
+                    radius: next_r,
+                });
+            } else {
+                let min_clear = b.radius + 0.9;
+                let mut next_x = b.x;
+                let mut next_y = b.y;
+                if clearance < min_clear {
+                    let (gx, gy) = sdf_below.outward_gradient(b.x, b.y);
+                    let push = (min_clear - clearance).min(max_lateral_step);
+                    next_x += gx * push;
+                    next_y += gy * push;
+                }
+
+                // If the branch sits squarely above a wide horizontal lower shelf, rest cleanly on it
+                if sdf_below.signed_distance(next_x, next_y) < -0.55 {
+                    continue;
+                }
+
+                let flare_r = if k <= 4 {
+                    (b.radius + (base_flare_r - b.radius) * (1.0 - (k - 1) as f32 / 4.0) * 0.4)
+                        .min(base_flare_r)
+                } else {
+                    (b.radius + 0.015).min(2.6)
+                };
+
+                segments.push(TreeBranchSegment {
+                    x0: b.x,
+                    y0: b.y,
+                    z0: z_cur,
+                    r0: b.radius,
+                    x1: next_x,
+                    y1: next_y,
+                    z1: z_below,
+                    r1: flare_r,
+                    layer_index: k - 1,
+                });
+                surviving.push(ActiveBranch {
+                    x: next_x,
+                    y: next_y,
+                    radius: flare_r,
+                });
+            }
+        }
+
+        branches = surviving;
+
+        // Rahm area-weighted branch merging (only in organic Tree mode)
+        if k > 0 && config.support_style == SupportStyle::Tree && branches.len() > 1 {
+            let sdf_below = &sdfs[k - 1];
+            let merge_r2 = config.merge_distance_mm.powi(2);
+            let mut merged_away = vec![false; branches.len()];
+            let mut next_branches: Vec<ActiveBranch> = Vec::with_capacity(branches.len());
+
+            for i in 0..branches.len() {
+                if merged_away[i] {
+                    continue;
+                }
+                let mut acc_x = branches[i].x * branches[i].radius.powi(2);
+                let mut acc_y = branches[i].y * branches[i].radius.powi(2);
+                let mut acc_area = branches[i].radius.powi(2);
+
+                for j in (i + 1)..branches.len() {
+                    if merged_away[j] {
+                        continue;
+                    }
+                    let d2 = (branches[i].x - branches[j].x).powi(2)
+                        + (branches[i].y - branches[j].y).powi(2);
+                    if d2 <= merge_r2 {
+                        // Only merge if resulting midpoint stays outside model clearance
+                        let wj = branches[j].radius.powi(2);
+                        let cand_x = (acc_x + branches[j].x * wj) / (acc_area + wj);
+                        let cand_y = (acc_y + branches[j].y * wj) / (acc_area + wj);
+                        if sdf_below.signed_distance(cand_x, cand_y) > 0.45 {
+                            merged_away[j] = true;
+                            acc_x += branches[j].x * wj;
+                            acc_y += branches[j].y * wj;
+                            acc_area += wj;
+                        }
                     }
                 }
-            }
 
-            next_branches.push(ActiveBranch {
-                x: acc_x / acc_area,
-                y: acc_y / acc_area,
-                radius: acc_area.sqrt().min(base_flare_r),
-            });
+                next_branches.push(ActiveBranch {
+                    x: acc_x / acc_area,
+                    y: acc_y / acc_area,
+                    radius: acc_area.sqrt().min(base_flare_r),
+                });
+            }
+            branches = next_branches;
         }
-        branches = next_branches;
     }
 
     TreeSupportPlan {

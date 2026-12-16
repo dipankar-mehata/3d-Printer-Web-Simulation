@@ -5,13 +5,100 @@ import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { MeshBVH } from 'three-mesh-bvh';
+import type {
+  StlWorkerError,
+  StlWorkerProgress,
+  StlWorkerRequest,
+  StlWorkerResponse,
+} from '../workers/meshParser.worker';
 
 export interface ParsedMeshResult {
   geometry: THREE.BufferGeometry;
-  bvh: MeshBVH;
+  /** Lightweight stride-clustered display LOD when triangleCount > 250k; null otherwise */
+  displayGeometry: THREE.BufferGeometry | null;
+  bvh: MeshBVH | null;
   triangleCount: number;
   vertexCount: number;
   isWatertight: boolean;
+  precomputedMetrics?: OverhangStats;
+  autoScaleReason?: string | null;
+}
+
+let stlWorker: Worker | null = null;
+let nextStlReqId = 1;
+
+function getStlWorker(): Worker | null {
+  if (typeof Worker === 'undefined') return null;
+  if (!stlWorker) {
+    stlWorker = new Worker(new URL('../workers/meshParser.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+  }
+  return stlWorker;
+}
+
+function buildDisplayLodGeometry(
+  positions: Float32Array,
+  normals: Float32Array,
+  triCount: number,
+  maxDisplayTris = 220_000,
+): THREE.BufferGeometry | null {
+  if (triCount <= maxDisplayTris) return null;
+  const stride = Math.ceil(triCount / maxDisplayTris);
+  const outTris = Math.ceil(triCount / stride);
+  const outPos = new Float32Array(outTris * 9);
+  const outNorm = new Float32Array(outTris * 9);
+  let dst = 0;
+  for (let t = 0; t < triCount; t += stride) {
+    const src = t * 9;
+    outPos.set(positions.subarray(src, src + 9), dst);
+    outNorm.set(normals.subarray(src, src + 9), dst);
+    dst += 9;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(outPos.subarray(0, dst), 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(outNorm.subarray(0, dst), 3));
+  g.computeBoundingBox();
+  g.computeBoundingSphere();
+  return g;
+}
+
+export function createIndependentGeometryView(
+  src: THREE.BufferGeometry,
+): THREE.BufferGeometry {
+  const posAttr = src.attributes.position as THREE.BufferAttribute;
+  const normAttr = src.attributes.normal as THREE.BufferAttribute | undefined;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(posAttr.array as Float32Array), 3));
+  if (normAttr) {
+    g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(normAttr.array as Float32Array), 3));
+  }
+  if (src.index) {
+    g.setIndex(new THREE.BufferAttribute(new Uint32Array(src.index.array as Uint32Array), 1));
+  }
+  g.computeBoundingBox();
+  g.computeBoundingSphere();
+  return g;
+}
+
+export function scheduleAsyncBvh(geometry: THREE.BufferGeometry, triCount: number): void {
+  if (triCount > 450_000) return;
+  const run = () => {
+    try {
+      if (!geometry.boundsTree) {
+        geometry.boundsTree = new MeshBVH(geometry);
+      }
+    } catch {
+      // Optional spatial acceleration failure never blocks display or slicing
+    }
+  };
+  if (triCount <= 80_000) {
+    run();
+  } else if (typeof requestIdleCallback !== 'undefined') {
+    requestIdleCallback(run, { timeout: 250 });
+  } else {
+    setTimeout(run, 32);
+  }
 }
 
 function mergeGroupGeometries(root: THREE.Object3D): THREE.BufferGeometry {
@@ -64,12 +151,38 @@ function mergeGroupGeometries(root: THREE.Object3D): THREE.BufferGeometry {
   return merged;
 }
 
+function hashVertex32(x: number, y: number, z: number): number {
+  const ix = Math.round(x * 1000) | 0;
+  const iy = Math.round(y * 1000) | 0;
+  const iz = Math.round(z * 1000) | 0;
+  let h = 2166136261 >>> 0;
+  h = Math.imul(h ^ ix, 16777619) >>> 0;
+  h = Math.imul(h ^ iy, 16777619) >>> 0;
+  h = Math.imul(h ^ iz, 16777619) >>> 0;
+  return h;
+}
+
 function checkWatertightHeuristic(geometry: THREE.BufferGeometry): boolean {
   const pos = geometry.attributes.position;
   if (!pos) return false;
   const idx = geometry.index;
   const triCount = idx ? idx.count / 3 : pos.count / 3;
   if (triCount < 4) return false;
+
+  if (triCount > 80_000) {
+    // O(1) memory symmetric edge checksum for massive meshes (avoids millions of heap strings)
+    let edgeXor = 0;
+    for (let t = 0; t < triCount; t++) {
+      const a = idx ? idx.getX(t * 3) : t * 3;
+      const b = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+      const c = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+      const ha = hashVertex32(pos.getX(a), pos.getY(a), pos.getZ(a));
+      const hb = hashVertex32(pos.getX(b), pos.getY(b), pos.getZ(b));
+      const hc = hashVertex32(pos.getX(c), pos.getY(c), pos.getZ(c));
+      edgeXor ^= (ha ^ hb) ^ (hb ^ hc) ^ (hc ^ ha);
+    }
+    return edgeXor === 0;
+  }
 
   const quantize = (x: number, y: number, z: number): string =>
     `${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(z * 1000)}`;
@@ -108,14 +221,17 @@ function normalizeToYUpAndCenter(geometry: THREE.BufferGeometry, alreadyYUp = fa
   const size = new THREE.Vector3();
   box.getSize(size);
   const maxDim = Math.max(size.x, size.y, size.z);
+  let autoScaleReason: string | null = null;
   // Unit heuristic: meter-exported (< 1.5 mm) -> x1000; oversized (> 220 mm) -> fit 200 mm
   if (maxDim > 0 && maxDim < 1.5) {
     geometry.scale(1000, 1000, 1000);
+    autoScaleReason = 'Auto-scaled meter model to millimeters (×1000).';
     geometry.computeBoundingBox();
     box = geometry.boundingBox!;
   } else if (maxDim > 220) {
     const s = 200 / maxDim;
     geometry.scale(s, s, s);
+    autoScaleReason = `Auto-scaled oversized model (${maxDim.toFixed(0)}mm) to fit 220×220 mm bed.`;
     geometry.computeBoundingBox();
     box = geometry.boundingBox!;
   }
@@ -127,15 +243,30 @@ function normalizeToYUpAndCenter(geometry: THREE.BufferGeometry, alreadyYUp = fa
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
 
-  const bvh = new MeshBVH(geometry);
   const pos = geometry.attributes.position!;
-  const triCount = geometry.index ? geometry.index.count / 3 : pos.count / 3;
+  const norm = geometry.attributes.normal!;
+  const triCount = Math.floor((geometry.index ? geometry.index.count : pos.count) / 3);
+  const bvh = triCount <= 120_000 ? new MeshBVH(geometry) : null;
+  if (!bvh) {
+    scheduleAsyncBvh(geometry, triCount);
+  }
+  const displayGeometry =
+    !geometry.index && triCount > 250_000
+      ? buildDisplayLodGeometry(
+          pos.array as Float32Array,
+          norm.array as Float32Array,
+          triCount,
+        )
+      : null;
+
   return {
     geometry,
+    displayGeometry,
     bvh,
-    triangleCount: Math.floor(triCount),
+    triangleCount: triCount,
     vertexCount: pos.count,
     isWatertight: checkWatertightHeuristic(geometry),
+    autoScaleReason,
   };
 }
 
@@ -162,11 +293,94 @@ export function parseModelArrayBuffer(buffer: ArrayBuffer, filename: string): Pa
   throw new Error(`Unsupported 3D model format ".${ext}". Supported: .stl, .obj, .3mf, .glb, .gltf`);
 }
 
+function parseStlOffThread(
+  buffer: ArrayBuffer,
+  overhangThresholdDeg: number,
+  onProgress?: (progress: number, detail: string) => void,
+): Promise<ParsedMeshResult> {
+  const worker = getStlWorker();
+  if (!worker) {
+    return Promise.resolve(parseModelArrayBuffer(buffer, 'model.stl'));
+  }
+
+  return new Promise((resolve, reject) => {
+    const reqId = ++nextStlReqId;
+    // Clone slice only if caller might still own buffer, otherwise transfer zero-copy
+    const copyBuf = buffer.slice(0);
+    const onMsg = (ev: MessageEvent<StlWorkerResponse | StlWorkerProgress | StlWorkerError>) => {
+      const data = ev.data;
+      if (data.requestId !== reqId) return;
+      if (data.type === 'PARSE_PROGRESS') {
+        onProgress?.(data.progress, data.detail);
+        return;
+      }
+      cleanup();
+      if (data.type === 'PARSE_ERROR') {
+        reject(new Error(data.message));
+        return;
+      }
+
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+      geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+      geometry.computeBoundingBox();
+      geometry.computeBoundingSphere();
+
+      const displayGeometry = buildDisplayLodGeometry(
+        data.positions,
+        data.normals,
+        data.triangleCount,
+      );
+      scheduleAsyncBvh(displayGeometry ?? geometry, data.triangleCount);
+
+      resolve({
+        geometry,
+        displayGeometry,
+        bvh: null,
+        triangleCount: data.triangleCount,
+        vertexCount: data.vertexCount,
+        isWatertight: data.isWatertight,
+        precomputedMetrics: {
+          overhangRatio: data.overhangRatio,
+          contactAreaMm2: data.contactAreaMm2,
+          boundsPrinterMm: data.boundsPrinterMm,
+        },
+        autoScaleReason: data.autoScaleReason,
+      });
+    };
+    const onErr = (err: ErrorEvent) => {
+      cleanup();
+      reject(new Error(err.message || 'Off-thread STL worker failure'));
+    };
+    const cleanup = () => {
+      worker.removeEventListener('message', onMsg);
+      worker.removeEventListener('error', onErr);
+    };
+    worker.addEventListener('message', onMsg);
+    worker.addEventListener('error', onErr);
+
+    const req: StlWorkerRequest = {
+      type: 'PARSE_STL',
+      requestId: reqId,
+      buffer: copyBuf,
+      overhangThresholdDeg,
+    };
+    worker.postMessage(req, [copyBuf]);
+  });
+}
+
 export async function parseModelArrayBufferAsync(
   buffer: ArrayBuffer,
   filename: string,
+  opts?: {
+    overhangThresholdDeg?: number;
+    onProgress?: (progress: number, detail: string) => void;
+  },
 ): Promise<ParsedMeshResult> {
   const ext = filename.split('.').pop()?.toLowerCase() ?? 'stl';
+  if (ext === 'stl') {
+    return parseStlOffThread(buffer, opts?.overhangThresholdDeg ?? 45, opts?.onProgress);
+  }
   if (ext === 'glb' || ext === 'gltf') {
     const loader = new GLTFLoader();
     loader.setMeshoptDecoder(MeshoptDecoder);
@@ -363,25 +577,51 @@ export function extractPrinterSpaceBuffers(
   const idx = geometry.index;
   const halfX = bedSizeMm[0] * 0.5;
   const halfY = bedSizeMm[1] * 0.5;
+  const count = pos.count;
+  const positions = new Float32Array(count * 3);
 
-  const v = new THREE.Vector3();
-  const positions = new Float32Array(pos.count * 3);
-  for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos, i).applyMatrix4(worldMatrix);
-    positions[i * 3] = v.x + halfX;
-    positions[i * 3 + 1] = halfY - v.z;
-    positions[i * 3 + 2] = v.y;
+  const e = worldMatrix.elements;
+  const e0 = e[0]!, e1 = e[1]!, e2 = e[2]!, e3 = e[3]!;
+  const e4 = e[4]!, e5 = e[5]!, e6 = e[6]!, e7 = e[7]!;
+  const e8 = e[8]!, e9 = e[9]!, e10 = e[10]!, e11 = e[11]!;
+  const e12 = e[12]!, e13 = e[13]!, e14 = e[14]!, e15 = e[15]!;
+
+  const arr = pos.array as ArrayLike<number>;
+  if (pos.itemSize === 3 && !('isInterleavedBufferAttribute' in pos && pos.isInterleavedBufferAttribute)) {
+    for (let i = 0; i < count; i++) {
+      const i3 = i * 3;
+      const x = arr[i3]!;
+      const y = arr[i3 + 1]!;
+      const z = arr[i3 + 2]!;
+      const w = 1 / (e3 * x + e7 * y + e11 * z + e15 || 1);
+      const wx = (e0 * x + e4 * y + e8 * z + e12) * w;
+      const wy = (e1 * x + e5 * y + e9 * z + e13) * w;
+      const wz = (e2 * x + e6 * y + e10 * z + e14) * w;
+      positions[i3] = wx + halfX;
+      positions[i3 + 1] = halfY - wz;
+      positions[i3 + 2] = wy;
+    }
+  } else {
+    const v = new THREE.Vector3();
+    for (let i = 0; i < count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(worldMatrix);
+      const i3 = i * 3;
+      positions[i3] = v.x + halfX;
+      positions[i3 + 1] = halfY - v.z;
+      positions[i3 + 2] = v.y;
+    }
   }
 
   let indices: Uint32Array;
   if (idx) {
     indices = new Uint32Array(idx.count);
+    const idxArr = idx.array;
     for (let i = 0; i < idx.count; i++) {
-      indices[i] = idx.getX(i);
+      indices[i] = idxArr[i]!;
     }
   } else {
-    indices = new Uint32Array(pos.count);
-    for (let i = 0; i < pos.count; i++) {
+    indices = new Uint32Array(count);
+    for (let i = 0; i < count; i++) {
       indices[i] = i;
     }
   }

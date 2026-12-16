@@ -107,6 +107,115 @@ fn intersect_triangle_z(
     }
 }
 
+fn point_segment_dist_sq(p: Point2, a: Point2, b: Point2) -> f32 {
+    let abx = b.x - a.x;
+    let aby = b.y - a.y;
+    let len2 = abx * abx + aby * aby;
+    if len2 <= 1e-12 {
+        return (p.x - a.x).powi(2) + (p.y - a.y).powi(2);
+    }
+    let t = (((p.x - a.x) * abx + (p.y - a.y) * aby) / len2).clamp(0.0, 1.0);
+    let px = a.x + t * abx;
+    let py = a.y + t * aby;
+    (p.x - px).powi(2) + (p.y - py).powi(2)
+}
+
+fn rdp_open_chain(pts: &[Point2], eps_sq: f32) -> Vec<Point2> {
+    if pts.len() <= 2 {
+        return pts.to_vec();
+    }
+    let mut keep = vec![false; pts.len()];
+    keep[0] = true;
+    keep[pts.len() - 1] = true;
+    let mut stack: Vec<(usize, usize)> = vec![(0, pts.len() - 1)];
+
+    while let Some((start, end)) = stack.pop() {
+        if end <= start + 1 {
+            continue;
+        }
+        let a = pts[start];
+        let b = pts[end];
+        let mut best_idx = start;
+        let mut best_d2 = -1.0f32;
+        for i in (start + 1)..end {
+            let d2 = point_segment_dist_sq(pts[i], a, b);
+            if d2 > best_d2 {
+                best_d2 = d2;
+                best_idx = i;
+            }
+        }
+        if best_d2 > eps_sq && best_idx > start && best_idx < end {
+            keep[best_idx] = true;
+            stack.push((start, best_idx));
+            stack.push((best_idx, end));
+        }
+    }
+
+    pts.iter()
+        .enumerate()
+        .filter_map(|(idx, &pt)| if keep[idx] { Some(pt) } else { None })
+        .collect()
+}
+
+/// Ramer-Douglas-Peucker closed polygon simplification (epsilon ~0.04 mm) to remove
+/// dense collinear vertices on high-poly 100k-1M+ STL slices without losing accuracy.
+pub fn simplify_rdp_closed(pts: &[Point2], epsilon_mm: f32) -> Vec<Point2> {
+    if pts.len() <= 10 || epsilon_mm <= 0.0 {
+        return pts.to_vec();
+    }
+    let eps_sq = epsilon_mm * epsilon_mm;
+    let mut i_min = 0usize;
+    let mut i_max = 0usize;
+    for (i, p) in pts.iter().enumerate() {
+        if p.x < pts[i_min].x || (p.x == pts[i_min].x && p.y < pts[i_min].y) {
+            i_min = i;
+        }
+        if p.x > pts[i_max].x || (p.x == pts[i_max].x && p.y > pts[i_max].y) {
+            i_max = i;
+        }
+    }
+    if i_min == i_max {
+        return pts.to_vec();
+    }
+
+    let n = pts.len();
+    let mut chain_a = Vec::new();
+    let mut idx = i_min;
+    loop {
+        chain_a.push(pts[idx]);
+        if idx == i_max {
+            break;
+        }
+        idx = (idx + 1) % n;
+    }
+
+    let mut chain_b = Vec::new();
+    let mut idx2 = i_max;
+    loop {
+        chain_b.push(pts[idx2]);
+        if idx2 == i_min {
+            break;
+        }
+        idx2 = (idx2 + 1) % n;
+    }
+
+    let sim_a = rdp_open_chain(&chain_a, eps_sq);
+    let sim_b = rdp_open_chain(&chain_b, eps_sq);
+
+    let mut out = Vec::with_capacity(sim_a.len() + sim_b.len());
+    out.extend_from_slice(&sim_a[..sim_a.len().saturating_sub(1)]);
+    out.extend_from_slice(&sim_b[..sim_b.len().saturating_sub(1)]);
+    if out.len() >= 4 && signed_area_2d(&out).abs() > 0.05 {
+        out
+    } else {
+        pts.to_vec()
+    }
+}
+
+fn coarse_key(p: Point2) -> (i32, i32) {
+    ((p.x / 0.15).floor() as i32, (p.y / 0.15).floor() as i32)
+}
+
 fn chain_segments_into_loops(segments: &[Seg2]) -> Vec<ContourLoop> {
     if segments.is_empty() {
         return Vec::new();
@@ -116,6 +225,9 @@ fn chain_segments_into_loops(segments: &[Seg2]) -> Vec<ContourLoop> {
     for (idx, seg) in segments.iter().enumerate() {
         start_map.entry(quantize_pt(seg.p0)).or_default().push(idx);
     }
+
+    // Lazily populate coarse 0.15mm grid ONLY if a non-watertight gap fallback is needed -> O(M) worst-case
+    let mut coarse_map: Option<HashMap<(i32, i32), Vec<usize>>> = None;
 
     let mut used = vec![false; segments.len()];
     let mut loops = Vec::new();
@@ -143,16 +255,33 @@ fn chain_segments_into_loops(segments: &[Seg2]) -> Vec<ContourLoop> {
                 pts.push(seg.p1);
                 cur_key = quantize_pt(seg.p1);
             } else {
-                // Nearest small gap fallback within 0.05 mm
+                // O(1) 3x3 spatial-grid fallback within 0.1 mm for slightly noisy non-watertight scans
                 let last = *pts.last().unwrap();
-                let mut best: Option<(usize, f32)> = None;
-                for (j, cand) in segments.iter().enumerate() {
-                    if used[j] {
-                        continue;
+                let grid = coarse_map.get_or_insert_with(|| {
+                    let mut gm: HashMap<(i32, i32), Vec<usize>> = HashMap::with_capacity(segments.len());
+                    for (idx_g, seg_g) in segments.iter().enumerate() {
+                        if !used[idx_g] {
+                            gm.entry(coarse_key(seg_g.p0)).or_default().push(idx_g);
+                        }
                     }
-                    let d2 = (cand.p0.x - last.x).powi(2) + (cand.p0.y - last.y).powi(2);
-                    if d2 < 0.01 && best.map_or(true, |(_, bd)| d2 < bd) {
-                        best = Some((j, d2));
+                    gm
+                });
+                let (gx, gy) = coarse_key(last);
+                let mut best: Option<(usize, f32)> = None;
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        if let Some(cands) = grid.get(&(gx + dx, gy + dy)) {
+                            for &j in cands {
+                                if used[j] {
+                                    continue;
+                                }
+                                let cand = segments[j];
+                                let d2 = (cand.p0.x - last.x).powi(2) + (cand.p0.y - last.y).powi(2);
+                                if d2 < 0.015 && best.map_or(true, |(_, bd)| d2 < bd) {
+                                    best = Some((j, d2));
+                                }
+                            }
+                        }
                     }
                 }
                 if let Some((idx, _)) = best {
@@ -171,10 +300,19 @@ fn chain_segments_into_loops(segments: &[Seg2]) -> Vec<ContourLoop> {
         if pts.len() >= 3 {
             let area = signed_area_2d(&pts);
             if area.abs() > 0.05 {
-                loops.push(ContourLoop {
-                    points: pts,
-                    is_hole: area < 0.0,
-                });
+                let simplified = simplify_rdp_closed(&pts, 0.04);
+                let s_area = signed_area_2d(&simplified);
+                if simplified.len() >= 3 && s_area.abs() > 0.05 {
+                    loops.push(ContourLoop {
+                        points: simplified,
+                        is_hole: s_area < 0.0,
+                    });
+                } else {
+                    loops.push(ContourLoop {
+                        points: pts,
+                        is_hole: area < 0.0,
+                    });
+                }
             }
         }
     }
@@ -182,7 +320,8 @@ fn chain_segments_into_loops(segments: &[Seg2]) -> Vec<ContourLoop> {
     loops
 }
 
-/// O(N + K) edge-bucket Z-plane slicer across all triangles and layers.
+/// True O(N + K) Z-interval sweep-line slicer: stores each triangle ONCE in its starting
+/// layer bucket and sweeps bottom-up with an O(active) working set + RDP simplification.
 pub fn slice_mesh_contours(
     positions: &[f32],
     indices: &[u32],
@@ -190,11 +329,23 @@ pub fn slice_mesh_contours(
     max_z_mm: f32,
 ) -> Vec<LayerSlice> {
     let lh = layer_height_mm.max(0.05);
-    let num_layers = ((max_z_mm / lh).ceil() as usize).max(1);
+    let num_layers = (((max_z_mm as f64 / lh as f64) - 1e-5).ceil() as usize).max(1);
     let tri_count = indices.len() / 3;
+    let top_probe_z = (max_z_mm - 0.002).max(0.05 * lh);
 
-    // Step 1: O(N) triangle-to-layer bucket assignment
-    let mut layer_buckets: Vec<Vec<usize>> = vec![Vec::new(); num_layers];
+    let mut probe_zs = Vec::with_capacity(num_layers);
+    for l in 0..num_layers {
+        let z_mm = (l as f32 + 0.5) * lh;
+        let pz = if l + 1 == num_layers && z_mm >= max_z_mm - 1e-4 {
+            top_probe_z.min(z_mm)
+        } else {
+            z_mm
+        };
+        probe_zs.push(pz);
+    }
+
+    // Step 1: O(N) single insertion into starting layer bucket (never duplicated across all spanned layers)
+    let mut start_buckets: Vec<Vec<(f32, usize)>> = vec![Vec::new(); num_layers];
     for t in 0..tri_count {
         let i0 = indices[t * 3] as usize;
         let i1 = indices[t * 3 + 1] as usize;
@@ -208,33 +359,54 @@ pub fn slice_mesh_contours(
         if max_z - min_z < 1e-6 {
             continue;
         }
-        let l_start = ((min_z / lh - 0.5).ceil() as isize).max(0) as usize;
-        let l_end = ((max_z / lh - 0.5).floor() as isize)
-            .min(num_layers as isize - 1)
-            .max(-1);
-        if l_end >= l_start as isize {
-            for l in l_start..=(l_end as usize) {
-                layer_buckets[l].push(t);
-            }
+        let mut l_start = ((min_z / lh - 0.5).ceil() as isize).max(0) as usize;
+        if l_start >= num_layers {
+            l_start = num_layers - 1;
+        }
+        while l_start > 0 && probe_zs[l_start - 1] >= min_z {
+            l_start -= 1;
+        }
+        while l_start < num_layers && probe_zs[l_start] < min_z {
+            l_start += 1;
+        }
+        if l_start < num_layers && max_z >= probe_zs[l_start] {
+            start_buckets[l_start].push((max_z, t));
         }
     }
 
-    // Step 2: O(K) plane intersection and contour chaining per layer
+    // Step 2: Bottom-up sweep keeping active triangles in place and swap-removing retired ones
+    let mut active: Vec<(f32, usize)> = Vec::new();
     let mut slices = Vec::with_capacity(num_layers);
-    for (layer_index, bucket) in layer_buckets.iter().enumerate() {
+
+    for layer_index in 0..num_layers {
         let z_mm = (layer_index as f32 + 0.5) * lh;
-        let mut segs = Vec::with_capacity(bucket.len());
-        for &t in bucket {
+        let probe_z = probe_zs[layer_index];
+
+        let arriving = std::mem::take(&mut start_buckets[layer_index]);
+        if !arriving.is_empty() {
+            active.extend(arriving);
+        }
+
+        let mut segs = Vec::with_capacity(active.len().min(4096));
+        let mut i = 0usize;
+        while i < active.len() {
+            let (tri_max_z, t) = active[i];
+            if tri_max_z < probe_z {
+                active.swap_remove(i);
+                continue;
+            }
             let i0 = indices[t * 3] as usize;
             let i1 = indices[t * 3 + 1] as usize;
             let i2 = indices[t * 3 + 2] as usize;
             let v0 = [positions[i0 * 3], positions[i0 * 3 + 1], positions[i0 * 3 + 2]];
             let v1 = [positions[i1 * 3], positions[i1 * 3 + 1], positions[i1 * 3 + 2]];
             let v2 = [positions[i2 * 3], positions[i2 * 3 + 1], positions[i2 * 3 + 2]];
-            if let Some(seg) = intersect_triangle_z(v0, v1, v2, z_mm) {
+            if let Some(seg) = intersect_triangle_z(v0, v1, v2, probe_z) {
                 segs.push(seg);
             }
+            i += 1;
         }
+
         let contours = chain_segments_into_loops(&segs);
         slices.push(LayerSlice {
             layer_index,

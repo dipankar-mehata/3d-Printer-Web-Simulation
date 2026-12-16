@@ -147,7 +147,12 @@ export class SimWorkerBridge {
     transientTelemetry.endstopFlags = snap.endstopFlags;
     transientTelemetry.bedMeshReady = snap.bedMeshReady;
     transientTelemetry.activeFaultMask = snap.faultMask;
-    transientTelemetry.lastDeltaE = snap.lastDeltaE ?? 0;
+    transientTelemetry.meltSeverity = Number.isFinite(snap.meltSeverity) ? snap.meltSeverity! : 0;
+    transientTelemetry.partTempC = Number.isFinite(snap.partTempC) ? snap.partTempC! : 24;
+    transientTelemetry.heatBuildupSeverity = Number.isFinite(snap.heatBuildupSeverity)
+      ? snap.heatBuildupSeverity!
+      : 0;
+    transientTelemetry.lastDeltaE = Number.isFinite(snap.lastDeltaE) ? snap.lastDeltaE! : 0;
     if (snap.activeBead) {
       transientTelemetry.activeBead = {
         active: snap.activeBead.active,
@@ -230,6 +235,31 @@ export class SimWorkerBridge {
       type: 'SIM_RUN_CALIBRATION',
       requestId: 'cal',
       mode,
+    } satisfies SimRequest);
+  }
+
+  public sendLiveControls(ctrl: {
+    nozzleTempTarget?: number;
+    bedTempTarget?: number;
+    fanPercent?: number;
+    flowRatePercent?: number;
+  }): void {
+    this.worker.postMessage({
+      type: 'SIM_LIVE_CONTROLS',
+      requestId: `live-${Date.now()}`,
+      ...ctrl,
+    } satisfies SimRequest);
+  }
+
+  public runExtrudeAction(
+    action: 'load' | 'unload' | 'extrude' | 'retract',
+    amountMm = 10,
+  ): void {
+    this.worker.postMessage({
+      type: 'SIM_EXTRUDE_ACTION',
+      requestId: `ext-${Date.now()}`,
+      action,
+      amountMm,
     } satisfies SimRequest);
   }
 

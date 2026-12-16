@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { memo, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
+  Activity,
+  Bot,
   Box,
   ChevronDown,
   Download,
+  GraduationCap,
   HardDrive,
   Moon,
   Pause,
@@ -13,13 +16,14 @@ import {
 } from 'lucide-react';
 import { strToU8, zipSync } from 'fflate';
 import type { LabScenarioId } from '@lab/protocol';
+import { evaluateLabProgress } from '../diagnostics/labEvaluator';
 import {
   buildSanitizedTelemetrySnapshot,
   LAB_DEFINITIONS,
   useLabStore,
 } from '../store/useLabStore';
 
-export function CommandBar() {
+export const CommandBar = memo(function CommandBar() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -36,12 +40,23 @@ export function CommandBar() {
   const model = useLabStore((s) => s.model);
   const isCustomGcode = useLabStore((s) => s.isCustomGcode);
   const themeMode = useLabStore((s) => s.themeMode);
+  const rightDrawerOpen = useLabStore((s) => s.rightDrawerOpen);
+  const chatDrawerOpen = useLabStore((s) => s.chatDrawerOpen);
+  const nozzleTempActual = useLabStore((s) => s.nozzleTempActual);
+  const bedTempActual = useLabStore((s) => s.bedTempActual);
+  const activeFaults = useLabStore((s) => s.activeFaults);
+  const completedObjectives = useLabStore((s) => s.completedObjectives);
   const viewportActions = useLabStore((s) => s.viewportActions);
 
   const setActiveLab = useLabStore((s) => s.setActiveLab);
   const setStorageModalOpen = useLabStore((s) => s.setStorageModalOpen);
+  const setRightDrawerOpen = useLabStore((s) => s.setRightDrawerOpen);
+  const setChatDrawerOpen = useLabStore((s) => s.setChatDrawerOpen);
   const toggleThemeMode = useLabStore((s) => s.toggleThemeMode);
+  const startTutorial = useLabStore((s) => s.startTutorial);
   const resetSession = useLabStore((s) => s.resetSession);
+  const labEval = evaluateLabProgress(useLabStore.getState());
+  void completedObjectives;
 
   useEffect(() => {
     if (!exportMenuOpen) return;
@@ -143,10 +158,10 @@ export function CommandBar() {
         : 1;
 
   return (
-    <header className="pointer-events-none fixed inset-x-4 top-3 z-30 flex justify-center">
-      <div className="pointer-events-auto relative flex h-12 w-full max-w-[1440px] items-center justify-between gap-3 rounded-2xl border border-[#E4E4E7] bg-white/82 px-3.5 text-xs shadow-sm backdrop-blur-xl">
+    <header className="relative z-50 w-full shrink-0 px-2.5 pt-2 sm:px-3">
+      <div className="relative mx-auto flex min-h-11 w-full max-w-[1680px] flex-wrap items-center justify-between gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs shadow-sm backdrop-blur-xl">
         {/* Left: Brand + Lab Scenario */}
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="flex min-w-0 items-center gap-2">
           <div className="flex shrink-0 items-center gap-2 font-semibold tracking-tight text-[#111113]">
             <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-[#111113] text-white">
               <Box className="h-3.5 w-3.5" />
@@ -163,7 +178,7 @@ export function CommandBar() {
               data-testid="lab-selector"
               value={activeLab}
               onChange={(e) => setActiveLab(e.target.value as LabScenarioId)}
-              className="max-w-[230px] rounded-lg border border-[#E4E4E7] bg-[#F3F4F6] px-2.5 py-1 text-[11px] font-medium text-[#111113] transition hover:bg-white focus:border-[#111113] focus:outline-none"
+              className="max-w-[120px] sm:max-w-[165px] lg:max-w-[185px] truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:opacity-90 focus:outline-none"
             >
               {Object.values(LAB_DEFINITIONS).map((def) => (
                 <option key={def.id} value={def.id}>
@@ -177,7 +192,7 @@ export function CommandBar() {
         {/* Center: Clean 3-Step Workflow Flow Indicator */}
         <div
           data-testid="workflow-step-pill"
-          className="hidden xl:flex items-center gap-1.5 rounded-xl border border-[#E4E4E7] bg-[#F3F4F6]/85 px-2.5 py-1 text-[10px] font-medium"
+          className="hidden xl:flex items-center gap-1 rounded-xl border border-[#E4E4E7] bg-[#F3F4F6]/85 px-2 py-1 text-[10px] font-medium"
         >
           {(
             [
@@ -204,7 +219,7 @@ export function CommandBar() {
         </div>
 
         {/* Right: Discreet Runtime Indicator + Unified Upload + Primary Print/Pause + Export Menu */}
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           <div className="hidden lg:flex items-center gap-1.5 rounded-lg border border-[#E4E4E7] bg-[#F3F4F6]/80 px-2 py-1 text-[10px] font-medium text-[#52525B] tabular-nums">
             <span data-testid="renderer-badge" className="uppercase">
               {rendererBackend}
@@ -214,6 +229,45 @@ export function CommandBar() {
               {crossOriginIsolated ? 'SAB' : 'Transfer'}
             </span>
           </div>
+
+          {/* Zero-Overlap Telemetry & AI Tutor Header Triggers */}
+          <button
+            type="button"
+            data-testid="toggle-right-drawer"
+            onClick={() => setRightDrawerOpen(!rightDrawerOpen)}
+            title="Telemetry, Temperatures & Guided Lab Checklist"
+            className={`touch-target flex h-8 items-center gap-1.5 rounded-xl border px-2 text-[11px] font-medium tabular-nums transition ${
+              rightDrawerOpen
+                ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-recessed)]'
+            }`}
+          >
+            <Activity className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden xl:inline font-mono text-[10px]">
+              {Math.round(nozzleTempActual)}/{Math.round(bedTempActual)}°C
+            </span>
+            {activeFaults.length > 0 && (
+              <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
+            )}
+            <span className="hidden sm:inline font-mono text-[10px] opacity-85">
+              {labEval.completedCount}/{labEval.totalCount}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="toggle-ai-drawer"
+            onClick={() => setChatDrawerOpen(!chatDrawerOpen)}
+            title="AI Lab Assistant"
+            className={`touch-target flex h-8 items-center gap-1 rounded-xl border px-2 text-[11px] font-medium transition ${
+              chatDrawerOpen
+                ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-recessed)]'
+            }`}
+          >
+            <Bot className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden md:inline">AI</span>
+          </button>
 
           <input
             ref={fileInputRef}
@@ -225,10 +279,21 @@ export function CommandBar() {
           />
           <button
             type="button"
+            data-testid="tutorial-btn"
+            onClick={startTutorial}
+            title="Start Interactive Walkthrough"
+            className="touch-target flex h-8 items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-recessed)]"
+          >
+            <GraduationCap className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+            <span className="hidden xl:inline">Tutorial</span>
+          </button>
+
+          <button
+            type="button"
             data-testid="theme-toggle-btn"
             onClick={toggleThemeMode}
             title={themeMode === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-            className="flex h-8 w-8 items-center justify-center rounded-xl border border-[#E4E4E7] bg-white text-[#52525B] transition hover:bg-[#F3F4F6] hover:text-[#111113]"
+            className="touch-target flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] transition hover:bg-[var(--bg-recessed)] hover:text-[var(--text-primary)]"
           >
             {themeMode === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
           </button>
@@ -237,10 +302,10 @@ export function CommandBar() {
             type="button"
             data-testid="upload-file-btn"
             onClick={() => fileInputRef.current?.click()}
-            className="flex h-8 items-center gap-1.5 rounded-xl border border-[#E4E4E7] bg-white px-3 text-[11px] font-medium text-[#111113] transition hover:bg-[#F3F4F6]"
+            className="touch-target flex h-8 items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-recessed)]"
           >
-            <Upload className="h-3.5 w-3.5 text-[#52525B]" />
-            <span>Upload File</span>
+            <Upload className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+            <span className="hidden sm:inline">Upload</span>
           </button>
 
           <button
@@ -248,7 +313,7 @@ export function CommandBar() {
             data-testid="sim-play-btn"
             disabled={!canPrint}
             onClick={() => viewportActions?.setPlayback(!playing, speedMultiplier)}
-            className="flex h-8 items-center gap-1.5 rounded-xl bg-[#111113] px-3.5 text-[11px] font-semibold text-white shadow-xs transition hover:bg-[#27272A] disabled:opacity-40"
+            className="touch-target flex h-8 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-[11px] font-semibold text-[var(--accent-fg)] shadow-xs transition hover:opacity-90 disabled:opacity-40"
           >
             {playing ? (
               <Pause className="h-3.5 w-3.5" />
@@ -271,7 +336,7 @@ export function CommandBar() {
             </button>
 
             {exportMenuOpen && (
-              <div className="absolute right-0 top-10 z-30 w-52 overflow-hidden rounded-xl border border-[#E4E4E7] bg-white/95 p-1 shadow-lg backdrop-blur-xl">
+              <div className="absolute right-0 top-10 z-50 w-52 overflow-hidden rounded-xl border border-[#E4E4E7] bg-white/95 p-1 shadow-lg backdrop-blur-xl">
                 <button
                   type="button"
                   onClick={handleExportGcode}
@@ -342,4 +407,4 @@ export function CommandBar() {
       </div>
     </header>
   );
-}
+});

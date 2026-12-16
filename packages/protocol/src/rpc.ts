@@ -49,12 +49,22 @@ export interface ToolpathVertexBatch {
   segments: Float32Array;
 }
 
+export type SlicerProgressStage = 'parsing' | 'preparing' | 'slicing' | 'supports' | 'toolpaths';
+
 export type SlicerResponse =
   | {
       type: 'SLICE_READY';
       requestId: string;
       wasmAbiVersion: string;
       simdEnabled: boolean;
+    }
+  | {
+      type: 'SLICE_PROGRESS';
+      requestId: string;
+      jobId?: number;
+      stage: SlicerProgressStage;
+      progress: number;
+      detail?: string;
     }
   | {
       type: 'SLICE_REPAIRED_MESH';
@@ -141,6 +151,20 @@ export type SimRequest =
       type: 'SIM_RUN_CALIBRATION';
       requestId: string;
       mode: 'home' | 'g29_probe' | 'manual_level';
+    }
+  | {
+      type: 'SIM_LIVE_CONTROLS';
+      requestId: string;
+      nozzleTempTarget?: number;
+      bedTempTarget?: number;
+      fanPercent?: number;
+      flowRatePercent?: number;
+    }
+  | {
+      type: 'SIM_EXTRUDE_ACTION';
+      requestId: string;
+      action: 'load' | 'unload' | 'extrude' | 'retract';
+      amountMm?: number;
     }
   | {
       type: 'SIM_RESET';

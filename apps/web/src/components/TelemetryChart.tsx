@@ -15,9 +15,10 @@ export function TelemetryChart() {
     const isDark = themeMode === 'dark';
 
     const times = new Array<number>(WINDOW_SAMPLES).fill(0).map((_, i) => i - WINDOW_SAMPLES);
-    const nozzleActual = new Array<number>(WINDOW_SAMPLES).fill(22);
+    const nozzleActual = new Array<number>(WINDOW_SAMPLES).fill(24);
     const nozzleTarget = new Array<number>(WINDOW_SAMPLES).fill(0);
-    const bedActual = new Array<number>(WINDOW_SAMPLES).fill(22);
+    const bedActual = new Array<number>(WINDOW_SAMPLES).fill(24);
+    const partTemp = new Array<number>(WINDOW_SAMPLES).fill(24);
     const flowRate = new Array<number>(WINDOW_SAMPLES).fill(0);
 
     const plot = new uPlot(
@@ -56,10 +57,11 @@ export function TelemetryChart() {
           { label: 'Noz °C', stroke: isDark ? '#f4f4f6' : '#111113', width: 2, scale: 'temp' },
           { label: 'Target', stroke: isDark ? '#71717a' : '#a1a1aa', width: 1.25, dash: [4, 4], scale: 'temp' },
           { label: 'Bed °C', stroke: isDark ? '#a1a1aa' : '#52525b', width: 1.5, scale: 'temp' },
+          { label: 'Part °C', stroke: isDark ? '#fb7185' : '#e11d48', width: 1.35, dash: [2, 2], scale: 'temp' },
           { label: 'Flow', stroke: isDark ? '#f59e0b' : '#b45309', width: 1.4, scale: 'flow' },
         ],
       },
-      [times, nozzleActual, nozzleTarget, bedActual, flowRate],
+      [times, nozzleActual, nozzleTarget, bedActual, partTemp, flowRate],
       el,
     );
 
@@ -67,18 +69,20 @@ export function TelemetryChart() {
     const interval = setInterval(() => {
       sampleIdx += 1;
       times.push(Math.round(transientTelemetry.simTimeSec * 10) / 10 || sampleIdx * 0.1);
-      nozzleActual.push(transientTelemetry.nozzleTempActual);
-      nozzleTarget.push(transientTelemetry.nozzleTempTarget);
-      bedActual.push(transientTelemetry.bedTempActual);
-      flowRate.push(transientTelemetry.volumetricFlowMm3S);
+      nozzleActual.push(Number.isFinite(transientTelemetry.nozzleTempActual) ? transientTelemetry.nozzleTempActual : 24);
+      nozzleTarget.push(Number.isFinite(transientTelemetry.nozzleTempTarget) ? transientTelemetry.nozzleTempTarget : 0);
+      bedActual.push(Number.isFinite(transientTelemetry.bedTempActual) ? transientTelemetry.bedTempActual : 24);
+      partTemp.push(Number.isFinite(transientTelemetry.partTempC) ? transientTelemetry.partTempC : 24);
+      flowRate.push(Number.isFinite(transientTelemetry.volumetricFlowMm3S) ? transientTelemetry.volumetricFlowMm3S : 0);
       if (times.length > WINDOW_SAMPLES) {
         times.shift();
         nozzleActual.shift();
         nozzleTarget.shift();
         bedActual.shift();
+        partTemp.shift();
         flowRate.shift();
       }
-      plot.setData([times, nozzleActual, nozzleTarget, bedActual, flowRate]);
+      plot.setData([times, nozzleActual, nozzleTarget, bedActual, partTemp, flowRate]);
     }, 100);
 
     const ro = new ResizeObserver(() => {

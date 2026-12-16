@@ -11,6 +11,7 @@ test('Phase 2: G-code execution, homing, G29 bed mesh probe, thermal ramp-up & 1
     errors.push(err.message);
   });
 
+  await page.addInitScript(() => localStorage.setItem('vlab_tutorial_completed', 'true'));
   await page.goto('/');
   await expect(page.getByTestId('renderer-badge')).toHaveText(/webgpu|webgl2/i, { timeout: 15000 });
 

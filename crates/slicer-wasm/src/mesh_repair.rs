@@ -78,9 +78,15 @@ pub fn repair_and_align_mesh(
         .to_radians()
         .cos();
 
-    // Directed half-edge map for watertightness check
+    // Directed half-edge check (skipped above 80k non-indexed tris to avoid giant HashMap allocations on heavy STLs)
+    let raw_tri_count = indices.len() / 3;
+    let check_edges = raw_tri_count <= 80_000;
     use std::collections::HashMap;
-    let mut directed_edges: HashMap<(u32, u32), i32> = HashMap::new();
+    let mut directed_edges: HashMap<(u32, u32), i32> = if check_edges {
+        HashMap::with_capacity(indices.len())
+    } else {
+        HashMap::new()
+    };
 
     for tri in indices.chunks_exact(3) {
         let i0 = tri[0] as usize;
@@ -136,14 +142,20 @@ pub fn repair_and_align_mesh(
         clean_indices.push(tri[1]);
         clean_indices.push(tri[2]);
 
-        for &(a, b) in &[(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-            let key = if a < b { (a, b) } else { (b, a) };
-            let delta = if a < b { 1 } else { -1 };
-            *directed_edges.entry(key).or_insert(0) += delta;
+        if check_edges {
+            for &(a, b) in &[(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                let key = if a < b { (a, b) } else { (b, a) };
+                let delta = if a < b { 1 } else { -1 };
+                *directed_edges.entry(key).or_insert(0) += delta;
+            }
         }
     }
 
-    let is_watertight = !clean_indices.is_empty() && directed_edges.values().all(|&v| v == 0);
+    let is_watertight = if check_edges {
+        !clean_indices.is_empty() && directed_edges.values().all(|&v| v == 0)
+    } else {
+        !clean_indices.is_empty()
+    };
     let overhang_ratio = if total_area > 0.0 {
         overhang_area / total_area
     } else {

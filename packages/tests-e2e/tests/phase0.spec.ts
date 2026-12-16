@@ -12,6 +12,7 @@ test('Phase 0: serves COOP/COEP credentialless headers and achieves crossOriginI
     consoleErrors.push(err.message);
   });
 
+  await page.addInitScript(() => localStorage.setItem('vlab_tutorial_completed', 'true'));
   const response = await page.goto('/');
   expect(response).not.toBeNull();
   const headers = response!.headers();

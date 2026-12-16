@@ -23,14 +23,16 @@ pub enum FeatureType {
 #[serde(rename_all = "lowercase")]
 pub enum InfillPattern {
     Grid,
+    Honeycomb,
     Gyroid,
-    Cubic,
+    #[serde(alias = "cubic", alias = "lines")]
     Lines,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum AdhesionType {
+    #[default]
     None,
     Skirt,
     Brim,
@@ -59,10 +61,15 @@ pub fn extrusion_e_delta(
     filament_diameter_mm: f32,
 ) -> f32 {
     let filament_area = std::f32::consts::PI * (0.5 * filament_diameter_mm).powi(2);
-    if filament_area <= 0.0 || length_mm <= 0.0 {
+    if filament_area <= 0.0 || length_mm <= 0.0 || width_mm <= 0.0 || height_mm <= 0.0 {
         return 0.0;
     }
-    (length_mm * width_mm * height_mm) / filament_area
+    let bead_area = if width_mm >= height_mm {
+        (width_mm - height_mm) * height_mm + std::f32::consts::PI * (0.5 * height_mm).powi(2)
+    } else {
+        std::f32::consts::PI * (0.5 * width_mm) * (0.5 * height_mm)
+    };
+    (length_mm * bead_area) / filament_area
 }
 
 fn to_paths64(contours: &[ContourLoop]) -> Paths64 {
@@ -197,6 +204,7 @@ fn generate_rotated_hatch_lines(
     cy: f64,
     radius: f64,
     spacing: f64,
+    wavelength: f64,
     angle_deg: f64,
     gyroid_wave: bool,
     z_mm: f64,
@@ -206,11 +214,16 @@ fn generate_rotated_hatch_lines(
     let sin_a = rad.sin();
     let mut paths = Paths64::new();
 
-    let count = ((radius * 2.0) / spacing).ceil() as i32;
-    let step_u = if gyroid_wave { 1.6 } else { radius * 2.0 };
-    let amp = spacing * 0.34;
-    let freq = std::f64::consts::TAU / (spacing * 2.0).max(2.0);
-    let z_phase = z_mm * 0.45;
+    let count = (((radius * 2.0) / spacing).ceil() as i32).min(512);
+    let safe_wave = wavelength.max(0.8);
+    let step_u = if gyroid_wave {
+        (safe_wave * 0.16).clamp(0.35, 1.4)
+    } else {
+        radius * 2.0
+    };
+    let amp = spacing * 0.36;
+    let freq = std::f64::consts::TAU / safe_wave;
+    let z_phase = z_mm * 0.55;
 
     for idx in -count..=count {
         let v_base = idx as f64 * spacing;
@@ -236,6 +249,48 @@ fn generate_rotated_hatch_lines(
     paths
 }
 
+fn generate_honeycomb_paths(
+    cx: f64,
+    cy: f64,
+    radius: f64,
+    cell_r: f64,
+    angle_deg: f64,
+) -> Paths64 {
+    let rad = angle_deg.to_radians();
+    let cos_a = rad.cos();
+    let sin_a = rad.sin();
+    let mut paths = Paths64::new();
+
+    let safe_r = cell_r.max(0.24);
+    let dx = safe_r * 1.5;
+    let dy = safe_r * 3.0f64.sqrt();
+    let cols = (((radius * 2.4) / dx).ceil() as i32).min(240);
+    let rows = (((radius * 2.4) / dy).ceil() as i32).min(240);
+
+    for col in -cols..=cols {
+        for row in -rows..=rows {
+            let lx = col as f64 * dx;
+            let ly = row as f64 * dy + if col.rem_euclid(2) == 1 { dy * 0.5 } else { 0.0 };
+            if lx * lx + ly * ly > (radius + safe_r * 2.2).powi(2) {
+                continue;
+            }
+            // Emit non-overlapping upper 3 edges (k=0..=3) so shared hex walls are never double-printed
+            let mut coords = Vec::with_capacity(8);
+            for k in 0..=3 {
+                let theta = (k as f64) * std::f64::consts::FRAC_PI_3;
+                let hx = lx + safe_r * theta.cos();
+                let hy = ly + safe_r * theta.sin();
+                let wx = cx + hx * cos_a - hy * sin_a;
+                let wy = cy + hx * sin_a + hy * cos_a;
+                coords.push((wx * CLIP_SCALE).round() as i64);
+                coords.push((wy * CLIP_SCALE).round() as i64);
+            }
+            paths.push(make_path64(&coords));
+        }
+    }
+    paths
+}
+
 pub struct LayerPlanParams {
     pub layer_idx: usize,
     pub total_layers: usize,
@@ -246,6 +301,7 @@ pub struct LayerPlanParams {
     pub top_bottom_layers: usize,
     pub infill_density_percent: f32,
     pub infill_pattern: InfillPattern,
+    pub infill_angle_deg: f32,
     pub print_speed_mm_s: f32,
     pub first_layer_speed_mm_s: f32,
     pub adhesion_type: AdhesionType,
@@ -355,16 +411,23 @@ pub fn plan_layer_toolpaths(
         innermost_wall = offset_paths;
     }
 
-    // Solid top/bottom skin vs sparse infill
-    let is_solid_layer = params.layer_idx < params.top_bottom_layers
-        || params.layer_idx + params.top_bottom_layers >= params.total_layers;
+    // Solid top/bottom skin vs sparse infill (always reserve >= 2 interior infill layers on thin parts >= 4 layers)
+    let effective_skin = if params.total_layers <= 2 {
+        1
+    } else {
+        params
+            .top_bottom_layers
+            .min(params.total_layers.saturating_sub(2) / 2)
+    };
+    let is_solid_layer = params.layer_idx < effective_skin
+        || params.layer_idx + effective_skin >= params.total_layers;
 
     let effective_density = if is_solid_layer {
         100.0
     } else {
         params.infill_density_percent.clamp(0.0, 100.0)
     };
-    if effective_density < 1.0 {
+    if effective_density <= 0.5 {
         return;
     }
 
@@ -385,15 +448,32 @@ pub fn plan_layer_toolpaths(
     let cy = 0.5 * (min_y + max_y);
     let radius = 0.5 * ((max_x - min_x).hypot(max_y - min_y)) + 2.0;
 
-    let spacing = if is_solid_layer {
-        lw as f64 * 1.02
-    } else {
-        (lw as f64 / (effective_density as f64 / 100.0)).max(lw as f64 * 1.1)
-    };
+    let lw_f = lw as f64;
+    let base_angle = params.infill_angle_deg as f64;
 
-    if is_solid_layer {
-        let angle = if params.layer_idx % 2 == 0 { 45.0 } else { -45.0 };
-        let lines = generate_rotated_hatch_lines(cx, cy, radius, spacing, angle, false, params.z_mm as f64);
+    // 100% density or top/bottom skin: strict solid rectilinear fill (spacing == line width)
+    if is_solid_layer || effective_density >= 99.5 {
+        let user_density = params.infill_density_percent.clamp(0.0, 100.0);
+        let skin_base = if is_solid_layer && user_density < 99.5 {
+            45.0
+        } else {
+            base_angle
+        };
+        let angle = if params.layer_idx % 2 == 0 {
+            skin_base
+        } else {
+            skin_base + 90.0
+        };
+        let lines = generate_rotated_hatch_lines(
+            cx,
+            cy,
+            radius,
+            lw_f,
+            lw_f * 2.0,
+            angle,
+            false,
+            params.z_mm as f64,
+        );
         clip_open_lines_to_region(
             &lines,
             &infill_region,
@@ -407,11 +487,25 @@ pub fn plan_layer_toolpaths(
         return;
     }
 
+    let rho = (effective_density as f64 / 100.0).clamp(0.005, 0.995);
     match params.infill_pattern {
         InfillPattern::Lines => {
-            let angle = if params.layer_idx % 2 == 0 { 45.0 } else { -45.0 };
-            let lines =
-                generate_rotated_hatch_lines(cx, cy, radius, spacing, angle, false, params.z_mm as f64);
+            let spacing_lines = (lw_f / rho).max(lw_f);
+            let angle = if params.layer_idx % 2 == 0 {
+                base_angle
+            } else {
+                base_angle + 90.0
+            };
+            let lines = generate_rotated_hatch_lines(
+                cx,
+                cy,
+                radius,
+                spacing_lines,
+                spacing_lines * 2.0,
+                angle,
+                false,
+                params.z_mm as f64,
+            );
             clip_open_lines_to_region(
                 &lines,
                 &infill_region,
@@ -424,13 +518,16 @@ pub fn plan_layer_toolpaths(
             );
         }
         InfillPattern::Grid => {
-            for angle in [45.0, -45.0] {
+            // Orthogonal grid lays 2 perpendicular line sets per layer => s_grid = max(w, 2w / rho)
+            let spacing_grid = ((2.0 * lw_f) / rho).max(lw_f);
+            for offset_deg in [0.0, 90.0] {
                 let lines = generate_rotated_hatch_lines(
                     cx,
                     cy,
                     radius,
-                    spacing * 2.0,
-                    angle,
+                    spacing_grid,
+                    spacing_grid * 2.0,
+                    base_angle + offset_deg,
                     false,
                     params.z_mm as f64,
                 );
@@ -446,12 +543,14 @@ pub fn plan_layer_toolpaths(
                 );
             }
         }
-        InfillPattern::Cubic => {
-            let angle = ((params.layer_idx % 3) as f64) * 60.0;
-            let lines =
-                generate_rotated_hatch_lines(cx, cy, radius, spacing, angle, false, params.z_mm as f64);
+        InfillPattern::Honeycomb => {
+            // Hexagonal lattice: a = max(w / 2, w / (1 - sqrt(1 - rho))), R = 2a / sqrt(3)
+            let denom = (1.0 - (1.0 - rho).sqrt()).max(1e-4);
+            let apothem = (lw_f / denom).max(lw_f * 0.5);
+            let cell_r = apothem * 2.0 / 3.0f64.sqrt();
+            let cells = generate_honeycomb_paths(cx, cy, radius, cell_r, base_angle);
             clip_open_lines_to_region(
-                &lines,
+                &cells,
                 &infill_region,
                 params.z_mm,
                 lw,
@@ -462,9 +561,24 @@ pub fn plan_layer_toolpaths(
             );
         }
         InfillPattern::Gyroid => {
-            let angle = if params.layer_idx % 2 == 0 { 0.0 } else { 90.0 };
-            let lines =
-                generate_rotated_hatch_lines(cx, cy, radius, spacing, angle, true, params.z_mm as f64);
+            // Gyroid sinusoidal wave: wavelength lambda = max(2.2w, pi*w / rho), rotated by angle & Z-shifted
+            let wavelength = (std::f64::consts::PI * lw_f / rho).max(2.2 * lw_f);
+            let spacing_gyroid = (wavelength * 0.5).max(lw_f);
+            let angle = if params.layer_idx % 2 == 0 {
+                base_angle
+            } else {
+                base_angle + 90.0
+            };
+            let lines = generate_rotated_hatch_lines(
+                cx,
+                cy,
+                radius,
+                spacing_gyroid,
+                wavelength,
+                angle,
+                true,
+                params.z_mm as f64,
+            );
             clip_open_lines_to_region(
                 &lines,
                 &infill_region,

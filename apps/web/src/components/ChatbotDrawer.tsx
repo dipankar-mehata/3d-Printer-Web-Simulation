@@ -101,16 +101,19 @@ export function ChatbotDrawer() {
   };
 
   return (
-    <div className="fixed bottom-[76px] right-4 top-[72px] z-40 flex w-[25rem] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl border border-[#E4E4E7] bg-white/94 text-xs text-[#111113] shadow-xl backdrop-blur-xl">
-      <div className="flex items-center justify-between border-b border-[#E4E4E7] px-3.5 py-2.5">
-        <div className="flex items-center gap-2 text-xs font-semibold text-[#111113]">
-          <Bot className="h-4 w-4 text-[#52525B]" />
+    <aside
+      data-testid="chatbot-drawer"
+      className="fixed inset-x-2.5 bottom-2.5 top-[62px] z-40 flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] shadow-xl backdrop-blur-xl sm:left-auto sm:right-3 sm:w-[360px] lg:static lg:inset-auto lg:z-20 lg:h-full lg:w-[356px] lg:shrink-0"
+    >
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+        <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+          <Bot className="h-4 w-4 text-[var(--text-secondary)]" />
           <span>Guardrailed AI Lab Assistant</span>
         </div>
         <button
           type="button"
           onClick={() => setOpen(false)}
-          className="rounded-lg p-1 text-[#71717A] transition hover:bg-[#F3F4F6] hover:text-[#111113]"
+          className="touch-target rounded-lg p-1 text-[var(--text-secondary)] transition hover:bg-[var(--bg-recessed)] hover:text-[var(--text-primary)]"
         >
           <X className="h-4 w-4" />
         </button>
@@ -288,6 +291,6 @@ export function ChatbotDrawer() {
           <Send className="h-3.5 w-3.5" />
         </button>
       </form>
-    </div>
+    </aside>
   );
 }

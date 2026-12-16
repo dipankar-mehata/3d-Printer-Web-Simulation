@@ -29,8 +29,8 @@ export type BeadCategory = 'walls' | 'infill' | 'supports';
 // Monochromatic luminance modulation factors multiplied against selected filament finish
 const FEATURE_LUMA: Record<number, number> = {
   [FeatureTypeCode.WALL_OUTER]: 1.0,
-  [FeatureTypeCode.WALL_INNER]: 0.94,
-  [FeatureTypeCode.INFILL]: 0.89,
+  [FeatureTypeCode.WALL_INNER]: 0.92,
+  [FeatureTypeCode.INFILL]: 0.74,
   [FeatureTypeCode.SUPPORT]: 0.82,
   [FeatureTypeCode.SKIRT]: 0.92,
   [FeatureTypeCode.BRIM]: 0.94,
@@ -74,6 +74,7 @@ export class ExtrusionPool {
   private uCoolingSheen = uniform(0.0);
   private uWarpFactor = uniform(0.0);
   private uSagFactor = uniform(0.0);
+  private uMeltFactor = uniform(0.0);
 
   private slabs: Record<BeadCategory, Slab[]> = {
     walls: [],
@@ -191,14 +192,22 @@ export class ExtrusionPool {
       .mul(float(0.6))
       .mul(aDefect)
       .mul(this.uSagFactor);
+    // High bed/head temp melting slump: outward elephant-foot bulge near bed & wavy droop
+    const meltWave = sin(positionLocal.x.mul(0.7).add(positionLocal.z.mul(0.7)))
+      .mul(float(0.85))
+      .mul(this.uMeltFactor);
+    const meltSlumpY = float(-0.95).mul(this.uMeltFactor).mul(smoothstep(float(0.0), float(12.0), positionWorld.y));
+    const meltBulgeX = sin(positionLocal.x.mul(0.35)).mul(float(1.1)).mul(this.uMeltFactor).mul(bottomDecay);
 
     this.material = new MeshStandardNodeMaterial({
       roughness: 0.44,
       metalness: 0.05,
     });
     this.material.colorNode = finalColor;
-    this.material.roughnessNode = mix(float(0.46), float(0.12), moltenMask);
-    this.material.positionNode = positionLocal.add(vec3(0, warpCurl.sub(sagDroop), 0));
+    this.material.roughnessNode = mix(float(0.46), float(0.12), moltenMask.max(this.uMeltFactor.mul(0.65)));
+    this.material.positionNode = positionLocal.add(
+      vec3(meltBulgeX, warpCurl.sub(sagDroop).add(meltSlumpY).add(meltWave.mul(0.35)), meltBulgeX.mul(0.5)),
+    );
 
     this.activeBeadSlab = this.allocateSlabBuffers(1);
     this.activeBeadSlab.mesh.name = 'ActiveNozzleBead';
@@ -877,9 +886,15 @@ export class ExtrusionPool {
     slab.geometry.setDrawRange(0, this.nGon * 6);
   }
 
-  public setDefectUniforms(warpSeverity: number, sagSeverity: number, adhesionDetached: boolean): void {
+  public setDefectUniforms(
+    warpSeverity: number,
+    sagSeverity: number,
+    adhesionDetached: boolean,
+    meltSeverity = 0,
+  ): void {
     this.uWarpFactor.value = warpSeverity;
     this.uSagFactor.value = sagSeverity;
+    this.uMeltFactor.value = meltSeverity;
     if (adhesionDetached) {
       this.root.rotation.z = Math.sin(performance.now() * 0.002) * 0.06;
       this.root.position.y = 2.5;
@@ -1102,14 +1117,15 @@ export class ExtrusionPool {
     const uy = rz * tx - rx * tz;
     const uz = rx * ty;
 
-    // Layer squish: bottom touches bed/previous layer while top surface meets brass nozzle tip
+    // Layer squish: bottom stays +0.02mm clear of PEI plate to eliminate depth z-fighting
     const baseHalfH = Math.max(0.06, bead.heightMm * 0.5);
     const isFirstLayer = bead.layerIdx === 0 || Math.max(y0, y1) <= bead.heightMm * 1.6;
     const halfW = Math.max(0.12, bead.widthMm * 0.5) * (isFirstLayer ? 1.15 : 1.0);
     const halfH = baseHalfH * (isFirstLayer ? 0.96 : 1.0);
 
-    const cy0 = Math.max(halfH, y0 - halfH);
-    const cy1 = Math.max(halfH, y1 - halfH);
+    const zBias = isFirstLayer ? 0.02 : 0;
+    const cy0 = Math.max(halfH + 0.02, y0 - halfH + zBias);
+    const cy1 = Math.max(halfH + 0.02, y1 - halfH + zBias);
 
     const luma = FEATURE_LUMA[bead.featureType] ?? 0.95;
 
@@ -1175,8 +1191,18 @@ export class ExtrusionPool {
 
   /**
    * Adjusts drawRange across all category slabs in O(1) for instant layer scrubbing.
+   * Passing layerIdx < 0 hides all deposited beads cleanly without clearing buffers.
    */
   public scrubToLayer(layerIdx: number): void {
+    if (layerIdx < 0) {
+      for (const cat of ['walls', 'infill', 'supports'] as BeadCategory[]) {
+        for (const slab of this.slabs[cat]) {
+          slab.geometry.setDrawRange(0, 0);
+        }
+      }
+      this.travelGeometry?.setDrawRange(0, 0);
+      return;
+    }
     const wm = this.layerWatermarks[layerIdx];
     if (!wm) return;
     const indicesPerBead = this.nGon * 6;
@@ -1214,6 +1240,7 @@ export class ExtrusionPool {
     this.spaghettiGeometry?.setDrawRange(0, 0);
     this.uWarpFactor.value = 0;
     this.uSagFactor.value = 0;
+    this.uMeltFactor.value = 0;
     this.uCoolingSheen.value = 0;
     this.material.transparent = false;
     this.material.opacity = 1;

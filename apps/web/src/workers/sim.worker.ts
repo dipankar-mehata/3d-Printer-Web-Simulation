@@ -66,6 +66,9 @@ function writeTelemetryToArrays(
   telemetry[TelemetrySlot.ADHESION_RISK] = engine.adhesionRisk;
   telemetry[TelemetrySlot.Z_OFFSET_MM] = engine.getActiveBeadState().active ? 0 : 0; // preserved below
   telemetry[TelemetrySlot.BED_TILT_NORM] = engine.getBedTiltNorm();
+  telemetry[TelemetrySlot.MELT_SEVERITY] = engine.meltSeverity;
+  telemetry[TelemetrySlot.PART_TEMP_C] = engine.partTempC;
+  telemetry[TelemetrySlot.HEAT_BUILDUP_SEVERITY] = engine.heatBuildupSeverity;
 
   const ab = engine.getActiveBeadState();
   telemetry[TelemetrySlot.ACTIVE_BEAD_FLAG] = ab.active ? 1 : 0;
@@ -181,6 +184,23 @@ self.onmessage = (event: MessageEvent<SimRequest>) => {
       publishFrame([]);
     } else if (msg.type === 'SIM_RUN_CALIBRATION') {
       const res = engine.runCalibration(msg.mode);
+      for (const ev of res.newDiagnostics) {
+        self.postMessage({ type: 'SIM_DIAGNOSTIC', event: ev } satisfies SimResponse);
+      }
+      publishFrame(res.newBeads);
+    } else if (msg.type === 'SIM_LIVE_CONTROLS') {
+      const res = engine.applyLiveControls({
+        nozzleTempTarget: msg.nozzleTempTarget,
+        bedTempTarget: msg.bedTempTarget,
+        fanPercent: msg.fanPercent,
+        flowRatePercent: msg.flowRatePercent,
+      });
+      for (const ev of res.newDiagnostics) {
+        self.postMessage({ type: 'SIM_DIAGNOSTIC', event: ev } satisfies SimResponse);
+      }
+      publishFrame(res.newBeads);
+    } else if (msg.type === 'SIM_EXTRUDE_ACTION') {
+      const res = engine.runExtrudeAction(msg.action, msg.amountMm);
       for (const ev of res.newDiagnostics) {
         self.postMessage({ type: 'SIM_DIAGNOSTIC', event: ev } satisfies SimResponse);
       }

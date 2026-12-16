@@ -4,7 +4,7 @@ pub fn feature_type_tag(feature: FeatureType) -> &'static str {
     match feature {
         FeatureType::WallOuter => "WALL-OUTER",
         FeatureType::WallInner => "WALL-INNER",
-        FeatureType::Infill => "INFILL",
+        FeatureType::Infill => "FILL",
         FeatureType::Support => "SUPPORT",
         FeatureType::Skirt => "SKIRT",
         FeatureType::Brim => "BRIM",

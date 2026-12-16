@@ -7,6 +7,7 @@ import type {
 
 export interface SlicerBridgeCallbacks {
   onReady?: (abiVersion: string, simd: boolean) => void;
+  onProgress?: (info: Extract<SlicerResponse, { type: 'SLICE_PROGRESS' }>) => void;
   onRepairedMesh?: (info: {
     isWatertight: boolean;
     repairedTriangleCount: number;
@@ -38,7 +39,9 @@ export class SlicerWorkerBridge {
       if ('jobId' in msg && typeof msg.jobId === 'number' && msg.jobId !== this.activeJobId) {
         return;
       }
-      if (msg.type === 'SLICE_REPAIRED_MESH') {
+      if (msg.type === 'SLICE_PROGRESS') {
+        this.callbacks.onProgress?.(msg);
+      } else if (msg.type === 'SLICE_REPAIRED_MESH') {
         this.callbacks.onRepairedMesh?.(msg);
       } else if (msg.type === 'SLICE_BATCH') {
         this.callbacks.onBatch?.(msg);

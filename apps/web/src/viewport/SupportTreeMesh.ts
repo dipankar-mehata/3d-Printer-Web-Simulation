@@ -195,6 +195,17 @@ export class SupportTreeMesh {
     this.group.visible = visible;
   }
 
+  public setThemeMode(mode: 'light' | 'dark'): void {
+    if (mode === 'dark') {
+      this.material.color.setHex(0x94a3b8);
+      this.material.opacity = 0.88;
+    } else {
+      this.material.color.setHex(0x52525b);
+      this.material.opacity = 0.84;
+    }
+    this.material.needsUpdate = true;
+  }
+
   public clear(): void {
     this.segmentCount = 0;
     if (this.capacity > INITIAL_BRANCH_CAPACITY) {

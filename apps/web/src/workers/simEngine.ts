@@ -17,7 +17,7 @@ import {
 import { buildGcodeTimeline } from './gcodeCompiler';
 
 const FIXED_DT = 1 / 120;
-const AMBIENT_TEMP_C = 22.0;
+const AMBIENT_TEMP_C = 24.0;
 
 export interface SimTickResult {
   newBeads: BeadSegment[];
@@ -54,6 +54,7 @@ export class FdmSimulationEngine {
   public nozzleTempTarget = 0;
   public bedTempActual = AMBIENT_TEMP_C;
   public bedTempTarget = 0;
+  public partTempC = AMBIENT_TEMP_C;
   public fanDuty = 0;
   public fanRpm = 0;
   public simTimeSec = 0;
@@ -67,10 +68,18 @@ export class FdmSimulationEngine {
   public stringingSeverity = 0;
   public sagSeverity = 0;
   public adhesionRisk = 0;
+  public meltSeverity = 0;
+  public heatBuildupSeverity = 0;
+  public flowRatePercent = 100;
+  public filamentLoaded = true;
   public lastDeltaE = 0;
   public currentSegmentIdx = 0;
   public totalSegments = 0;
   public scrubEpoch = 0;
+
+  private nozzlePidIntegral = 0;
+  private bedPidIntegral = 0;
+  private overTgHoldSec = 0;
 
   private timeline: GcodeTimeline | null = null;
   private cmdToSegIdx = new Int32Array(0);
@@ -153,7 +162,20 @@ export class FdmSimulationEngine {
 
   public updateMachineAndParams(machine: MachineConfig, params?: SlicerParams): void {
     this.machine = { ...machine, bedCornerOffsets: { ...machine.bedCornerOffsets } };
-    if (params) this.slicerParams = { ...params };
+    if (params) {
+      this.slicerParams = { ...params };
+      if (Number.isFinite(params.fanPercent)) {
+        this.fanDuty = Math.max(0, Math.min(1, params.fanPercent / 100));
+      }
+      if (this.lifecycleState === SimLifecycleState.IDLE) {
+        if (this.nozzleTempTarget > 0 && Number.isFinite(params.nozzleTempC)) {
+          this.nozzleTempTarget = params.nozzleTempC;
+        }
+        if (this.bedTempTarget > 0 && Number.isFinite(params.bedTempC)) {
+          this.bedTempTarget = params.bedTempC;
+        }
+      }
+    }
   }
 
   private populatePhysicalBedErrorField(): void {
@@ -227,6 +249,16 @@ export class FdmSimulationEngine {
     this.stringingSeverity = 0;
     this.sagSeverity = 0;
     this.adhesionRisk = 0;
+    this.meltSeverity = 0;
+    this.heatBuildupSeverity = 0;
+    this.partTempC = AMBIENT_TEMP_C;
+    this.overTgHoldSec = 0;
+    this.nozzlePidIntegral = 0;
+    this.bedPidIntegral = 0;
+    this.fanDuty = Number.isFinite(params.fanPercent)
+      ? Math.max(0, Math.min(1, params.fanPercent / 100))
+      : 1;
+    this.flowRatePercent = machine.extrusionFlowPercent ?? 100;
     this.emittedDiagKeys.clear();
     this.layerStartIndex.clear();
     this.prebuiltBeadsByCmd.clear();
@@ -270,7 +302,7 @@ export class FdmSimulationEngine {
       this.nozzleY = 0;
       this.nozzleZ = 0;
       this.endstopFlags = EndstopBit.X | EndstopBit.Y | EndstopBit.Z;
-      this.lifecycleState = SimLifecycleState.HOMING;
+      this.lifecycleState = SimLifecycleState.IDLE;
       this.homingStage = 2;
     } else if (mode === 'g29_probe') {
       this.populatePhysicalBedErrorField();
@@ -307,6 +339,142 @@ export class FdmSimulationEngine {
     }
   }
 
+  public applyLiveControls(ctrl: {
+    nozzleTempTarget?: number;
+    bedTempTarget?: number;
+    fanPercent?: number;
+    flowRatePercent?: number;
+  }): SimTickResult {
+    const newDiagnostics: DiagnosticEvent[] = [];
+    if (typeof ctrl.nozzleTempTarget === 'number' && Number.isFinite(ctrl.nozzleTempTarget)) {
+      this.nozzleTempTarget = Math.max(0, Math.min(310, ctrl.nozzleTempTarget));
+      this.slicerParams.nozzleTempC = this.nozzleTempTarget;
+      if (this.nozzleTempTarget <= AMBIENT_TEMP_C) this.nozzlePidIntegral = 0;
+    }
+    if (typeof ctrl.bedTempTarget === 'number' && Number.isFinite(ctrl.bedTempTarget)) {
+      this.bedTempTarget = Math.max(0, Math.min(145, ctrl.bedTempTarget));
+      this.slicerParams.bedTempC = this.bedTempTarget;
+      if (this.bedTempTarget <= AMBIENT_TEMP_C) this.bedPidIntegral = 0;
+    }
+    if (typeof ctrl.fanPercent === 'number' && Number.isFinite(ctrl.fanPercent)) {
+      this.fanDuty = Math.max(0, Math.min(1, ctrl.fanPercent / 100));
+      this.slicerParams.fanPercent = ctrl.fanPercent;
+    }
+    if (typeof ctrl.flowRatePercent === 'number' && Number.isFinite(ctrl.flowRatePercent)) {
+      this.flowRatePercent = Math.max(50, Math.min(150, ctrl.flowRatePercent));
+      this.machine.extrusionFlowPercent = this.flowRatePercent;
+    }
+    this.stepThermalOde(1 / 30, newDiagnostics);
+    this.evaluateOverheatPhysics(newDiagnostics);
+    return { newBeads: [], newDiagnostics, bedMeshUpdated: false };
+  }
+
+  public runExtrudeAction(
+    action: 'load' | 'unload' | 'extrude' | 'retract',
+    amountMm = 10,
+  ): SimTickResult {
+    const newBeads: BeadSegment[] = [];
+    const newDiagnostics: DiagnosticEvent[] = [];
+    const safeMinTemp = 170;
+
+    if (action === 'load') {
+      this.filamentLoaded = true;
+      this.ePos += 40;
+      this.lastDeltaE = 40;
+      return { newBeads, newDiagnostics, bedMeshUpdated: false };
+    }
+    if (action === 'unload') {
+      this.filamentLoaded = false;
+      this.ePos -= 40;
+      this.lastDeltaE = -40;
+      return { newBeads, newDiagnostics, bedMeshUpdated: false };
+    }
+
+    if (Math.max(this.nozzleTempActual, this.nozzleTempTarget) < safeMinTemp) {
+      newDiagnostics.push({
+        id: `cold-extrude-${Math.round(this.simTimeSec * 10)}`,
+        timestampSec: Math.round(this.simTimeSec * 10) / 10,
+        layerIdx: this.currentLayer,
+        faultType: 'thermal',
+        severity: 'warning',
+        title: 'Cold Extrusion Prevented (< 170°C)',
+        message: `Nozzle at ${this.nozzleTempActual.toFixed(0)}°C is too cold to extrude. Heat nozzle >= 190°C before ${action}ing.`,
+        rootCauseHint: 'Raise Nozzle Temperature to material printing range (e.g. 205°C for PLA).',
+      });
+      return { newBeads, newDiagnostics, bedMeshUpdated: false };
+    }
+
+    const delta = action === 'extrude' ? Math.abs(amountMm) : -Math.abs(amountMm);
+    const scaled = delta * (this.flowRatePercent / 100);
+    this.ePos += scaled;
+    this.lastDeltaE = scaled;
+    if (action === 'extrude' && scaled > 0) {
+      this.filamentUsedMm += scaled;
+      const areaMm2 = Math.PI * (this.machine.filamentDiameterMm * 0.5) ** 2;
+      const poly = POLYMER_PROFILES[this.slicerParams.polymer];
+      this.filamentUsedGrams = ((this.filamentUsedMm * areaMm2) / 1000) * poly.densityGPerCm3;
+      if (this.nozzleZ <= 40) {
+        newBeads.push({
+          x0: this.nozzleX,
+          y0: this.nozzleY,
+          z0: Math.max(0.2, this.nozzleZ),
+          x1: Math.min(this.machine.buildVolumeXMm - 5, this.nozzleX + 4),
+          y1: this.nozzleY,
+          z1: Math.max(0.2, this.nozzleZ),
+          widthMm: this.slicerParams.lineWidthMm * (this.flowRatePercent / 100),
+          heightMm: this.slicerParams.layerHeightMm,
+          featureType: FeatureTypeCode.PRIME,
+          layerIdx: Math.max(0, this.currentLayer),
+          defectMetric: this.meltSeverity,
+        });
+      }
+    }
+    return { newBeads, newDiagnostics, bedMeshUpdated: false };
+  }
+
+  private evaluateOverheatPhysics(newDiagnostics: DiagnosticEvent[]): number {
+    const poly = POLYMER_PROFILES[this.slicerParams.polymer];
+    const effNoz = Math.max(this.nozzleTempActual, this.nozzleTempTarget);
+    const effBed = Math.max(this.bedTempActual, this.bedTempTarget);
+
+    let nozMelt = 0;
+    if (effNoz > poly.overheatNozzleTemp) {
+      nozMelt = Math.min(1, (effNoz - poly.overheatNozzleTemp) / 35 + 0.35);
+      this.activeFaultMask |= FaultMask.OVERHEAT_NOZZLE;
+      this.emitDiagnosticOnce(
+        newDiagnostics,
+        `fault-overheat-noz-${poly.id}`,
+        'thermal',
+        'critical',
+        `Nozzle Overheating (${poly.id})`,
+        `Nozzle (${effNoz.toFixed(0)}°C) exceeds ${poly.overheatNozzleTemp}°C safe limit — active layers are melting/drooping.`,
+        `Reduce Nozzle Temperature to ${poly.minNozzleTemp}–${poly.maxNozzleTemp}°C.`,
+      );
+    } else {
+      this.activeFaultMask &= ~FaultMask.OVERHEAT_NOZZLE;
+    }
+
+    let bedMelt = 0;
+    if (effBed > poly.overheatBedTemp) {
+      bedMelt = Math.min(1, (effBed - poly.overheatBedTemp) / 30 + 0.35);
+      this.activeFaultMask |= FaultMask.OVERHEAT_BED;
+      this.emitDiagnosticOnce(
+        newDiagnostics,
+        `fault-overheat-bed-${poly.id}`,
+        'thermal',
+        'critical',
+        `Bed Overheating & Base Melting (${poly.id})`,
+        `Bed (${effBed.toFixed(0)}°C) exceeds ${poly.overheatBedTemp}°C limit — bottom layers softening/slumping.`,
+        `Reduce Bed Temperature to ${poly.minBedTemp}–${poly.maxBedTemp}°C.`,
+      );
+    } else {
+      this.activeFaultMask &= ~FaultMask.OVERHEAT_BED;
+    }
+
+    this.meltSeverity = Math.max(nozMelt, bedMelt, this.heatBuildupSeverity * 0.65);
+    return this.meltSeverity;
+  }
+
   public reset(): void {
     this.cursor = 0;
     this.playing = false;
@@ -334,6 +502,12 @@ export class FdmSimulationEngine {
     this.stringingSeverity = 0;
     this.sagSeverity = 0;
     this.adhesionRisk = 0;
+    this.meltSeverity = 0;
+    this.heatBuildupSeverity = 0;
+    this.partTempC = AMBIENT_TEMP_C;
+    this.overTgHoldSec = 0;
+    this.nozzlePidIntegral = 0;
+    this.bedPidIntegral = 0;
     this.lastDeltaE = 0;
     this.currentSegmentIdx = 0;
     this.activeMove = null;
@@ -409,8 +583,9 @@ export class FdmSimulationEngine {
     this.lastDeltaE = 0;
 
     if (!this.playing || !this.program) {
-      // Gentle thermal decay even while paused if heater targets are 0
-      this.stepThermalOde(realDtSec);
+      // Run continuous natural + forced convection ODE even while idle/paused/fan-off
+      this.stepThermalOde(realDtSec, newDiagnostics);
+      this.evaluateOverheatPhysics(newDiagnostics);
       return { newBeads, newDiagnostics, bedMeshUpdated };
     }
 
@@ -434,23 +609,103 @@ export class FdmSimulationEngine {
     return { newBeads, newDiagnostics, bedMeshUpdated };
   }
 
-  private stepThermalOde(dt: number): void {
-    // Hotend lumped RC ODE: Tau_heat ~ 14s, Tau_cool ~ 45s
-    const nozzleDelta = this.nozzleTempTarget - this.nozzleTempActual;
-    const nozzleTau = nozzleDelta > 0 ? 11.0 : 48.0;
-    const maxHeatRate = 8.5; // degC/s (40W cartridge)
-    const dNozzle = Math.max(-maxHeatRate, Math.min(maxHeatRate, nozzleDelta / nozzleTau)) * dt;
-    this.nozzleTempActual += dNozzle;
+  private stepThermalOde(rawDt: number, newDiagnostics?: DiagnosticEvent[]): void {
+    const dt = Number.isFinite(rawDt) ? Math.max(0, Math.min(0.25, rawDt)) : 0;
+    if (dt <= 0) return;
 
-    // Heated bed lumped RC ODE: larger thermal mass Tau ~ 24s
-    const bedDelta = this.bedTempTarget - this.bedTempActual;
-    const bedTau = bedDelta > 0 ? 22.0 : 95.0;
-    const maxBedRate = 2.8;
-    const dBed = Math.max(-maxBedRate, Math.min(maxBedRate, bedDelta / bedTau)) * dt;
-    this.bedTempActual += dBed;
+    const fFan = Number.isFinite(this.fanDuty) ? Math.max(0, Math.min(1, this.fanDuty)) : 0;
+    if (!Number.isFinite(this.nozzleTempActual)) this.nozzleTempActual = AMBIENT_TEMP_C;
+    if (!Number.isFinite(this.bedTempActual)) this.bedTempActual = AMBIENT_TEMP_C;
+    if (!Number.isFinite(this.partTempC)) this.partTempC = AMBIENT_TEMP_C;
 
-    // Fan RPM smoothing
-    const targetRpm = this.fanDuty * 4800;
+    // 1. Hotend lumped-capacitance ODE: dT/dt = (P_PID - (h_nat + h_fan * f_fan) * (T - T_amb)) / C_n
+    const hNatNoz = 0.026;
+    const hFanNoz = 0.022;
+    const cNoz = 1.0;
+    let pNoz = 0;
+    if (this.nozzleTempTarget > AMBIENT_TEMP_C) {
+      const errN = this.nozzleTempTarget - this.nozzleTempActual;
+      this.nozzlePidIntegral = Math.max(-40, Math.min(120, this.nozzlePidIntegral + errN * dt * 0.14));
+      const ff = (hNatNoz + hFanNoz * fFan) * (this.nozzleTempTarget - AMBIENT_TEMP_C);
+      pNoz = Math.max(0, Math.min(16.0, errN * 0.22 + this.nozzlePidIntegral * 0.08 + ff));
+    } else {
+      this.nozzlePidIntegral = 0;
+    }
+    const lossNoz = (hNatNoz + hFanNoz * fFan) * (this.nozzleTempActual - AMBIENT_TEMP_C);
+    const dNoz = ((pNoz - lossNoz) / cNoz) * dt;
+    this.nozzleTempActual = Math.max(AMBIENT_TEMP_C, Math.min(320, this.nozzleTempActual + dNoz));
+
+    // 2. Heated bed lumped-capacitance ODE (natural convection always active even at 0% fan)
+    const hNatBed = 0.018;
+    const hFanBed = 0.009;
+    const cBed = 1.0;
+    let pBed = 0;
+    if (this.bedTempTarget > AMBIENT_TEMP_C) {
+      const errB = this.bedTempTarget - this.bedTempActual;
+      this.bedPidIntegral = Math.max(-30, Math.min(90, this.bedPidIntegral + errB * dt * 0.1));
+      const ff = (hNatBed + hFanBed * fFan) * (this.bedTempTarget - AMBIENT_TEMP_C);
+      pBed = Math.max(0, Math.min(6.0, errB * 0.14 + this.bedPidIntegral * 0.06 + ff));
+    } else {
+      this.bedPidIntegral = 0;
+    }
+    const lossBed = (hNatBed + hFanBed * fFan) * (this.bedTempActual - AMBIENT_TEMP_C);
+    const dBed = ((pBed - lossBed) / cBed) * dt;
+    this.bedTempActual = Math.max(AMBIENT_TEMP_C, Math.min(150, this.bedTempActual + dBed));
+
+    // 3. Deposited active layer thermal balance: extrusion heat load vs natural + forced fan convection
+    const isDepositing =
+      this.playing &&
+      (this.lifecycleState === SimLifecycleState.PRINTING ||
+        this.lifecycleState === SimLifecycleState.PRIMING) &&
+      this.feedrateMmS > 0.1;
+    const heatInjection = isDepositing
+      ? 0.28 * Math.max(0, this.nozzleTempActual - this.partTempC)
+      : 0;
+    const bedConduction =
+      this.bedTempActual > AMBIENT_TEMP_C + 2
+        ? 0.03 * Math.max(0, this.bedTempActual - this.partTempC)
+        : 0;
+    const hNatPart = 0.14;
+    const hFanPart = 1.45;
+    const partCooling = (hNatPart + hFanPart * fFan) * (this.partTempC - AMBIENT_TEMP_C);
+    this.partTempC = Math.max(
+      AMBIENT_TEMP_C,
+      Math.min(260, this.partTempC + (heatInjection + bedConduction - partCooling) * dt),
+    );
+
+    // Track real-time heat accumulation when part fan is off/low during active printing above Layer 0
+    const poly = POLYMER_PROFILES[this.slicerParams.polymer];
+    const tgMargin = poly.id === 'PLA' ? 4 : 12;
+    const lowCoolingActive = isDepositing && this.currentLayer >= 1 && fFan <= 0.15;
+    if (lowCoolingActive && this.partTempC > poly.tgCelsius + tgMargin) {
+      this.overTgHoldSec += dt;
+      const buildup = Math.min(
+        1,
+        ((this.partTempC - poly.tgCelsius) / 48) * Math.min(1, this.overTgHoldSec / 2.2 + 0.45),
+      );
+      this.heatBuildupSeverity = Math.max(this.heatBuildupSeverity, buildup);
+      this.sagSeverity = Math.max(this.sagSeverity, buildup * 0.55);
+      if (buildup >= 0.28) {
+        this.activeFaultMask |= FaultMask.HEAT_BUILDUP;
+        if (newDiagnostics) {
+          this.emitDiagnosticOnce(
+            newDiagnostics,
+            `fault-heat-buildup-${poly.id}`,
+            'heat_buildup',
+            'warning',
+            'Cooling fan is OFF — heat buildup may cause drooping/melting',
+            `Active ${poly.id} layers reached ${this.partTempC.toFixed(0)}°C (> Tg ${poly.tgCelsius}°C) with fan at ${Math.round(fFan * 100)}%.`,
+            `Turn Part Cooling Fan up toward ${poly.recommendedFanPercent}% in the Cooling tab.`,
+          );
+        }
+      }
+    } else if (fFan >= 0.4 && this.partTempC <= poly.tgCelsius) {
+      this.activeFaultMask &= ~FaultMask.HEAT_BUILDUP;
+      this.overTgHoldSec = Math.max(0, this.overTgHoldSec - dt * 0.5);
+    }
+
+    // 4. Fan RPM smoothing
+    const targetRpm = fFan * 4800;
     this.fanRpm += (targetRpm - this.fanRpm) * Math.min(1, dt * 8);
   }
 
@@ -460,17 +715,14 @@ export class FdmSimulationEngine {
     newDiagnostics: DiagnosticEvent[],
     onMeshReady: () => void,
   ): void {
-    this.stepThermalOde(dt);
+    this.stepThermalOde(dt, newDiagnostics);
 
     if (this.lifecycleState === SimLifecycleState.COOLDOWN) {
+      // Preserve user's fanDuty setting during cooldown so 0% cools naturally via h_nat > 0
       this.nozzleTempTarget = 0;
       this.bedTempTarget = 0;
-      this.fanDuty = 1.0;
       this.feedrateMmS = 0;
       this.volumetricFlowMm3S = 0;
-      // Assisted post-print cooling reaches safe removal threshold promptly
-      this.nozzleTempActual += (AMBIENT_TEMP_C - this.nozzleTempActual) * Math.min(1, dt * 0.14);
-      this.bedTempActual += (AMBIENT_TEMP_C - this.bedTempActual) * Math.min(1, dt * 0.08);
       if (this.nozzleTempActual < 55 && this.bedTempActual < 42) {
         this.lifecycleState = SimLifecycleState.COMPLETED;
         this.playing = false;
@@ -803,16 +1055,13 @@ export class FdmSimulationEngine {
     // 1. Poor Bed Adhesion / Spaghetti trigger
     const bedTooCold = this.bedTempTarget < poly.minBedTemp - 15;
     const zTooHigh = effectiveClearance > 0.16;
-    const tinyContactNoBrim =
-      this.contactAreaMm2 < 120 &&
-      this.slicerParams.adhesionType !== 'brim' &&
-      this.slicerParams.adhesionType !== 'raft';
+    const tinyContact = this.contactAreaMm2 < 120;
     const unleveledRisk = !this.bedMeshReady && !this.machine.manualLevelingCompleted && this.getBedTiltNorm() > 0.15;
 
     let risk = 0;
     if (zTooHigh) risk += 0.55;
     if (bedTooCold) risk += 0.35;
-    if (tinyContactNoBrim) risk += 0.3;
+    if (tinyContact) risk += 0.3;
     if (unleveledRisk) risk += 0.4;
     this.adhesionRisk = Math.min(1, risk);
 
@@ -825,7 +1074,7 @@ export class FdmSimulationEngine {
         'critical',
         'First-Layer Bed Detachment (Spaghetti Risk)',
         `Adhesion risk ${(this.adhesionRisk * 100).toFixed(0)}%: clearance ${effectiveClearance.toFixed(2)}mm, bed ${this.bedTempTarget}°C.`,
-        'Home (G28), complete G29 or manual bed leveling, tune Z-offset near 0.00mm, or add a Brim.',
+        'Home (G28), complete G29 or manual bed leveling, and tune Z-offset near 0.00mm.',
       );
     }
 
@@ -886,7 +1135,10 @@ export class FdmSimulationEngine {
       }
     }
 
-    return Math.max(this.warpSeverity, this.stringingSeverity, this.sagSeverity, this.adhesionRisk);
+    // 5. Real-Time Thermal Overheating & Structure Melting Physics
+    const melt = this.evaluateOverheatPhysics(newDiagnostics);
+
+    return Math.max(this.warpSeverity, this.stringingSeverity, this.sagSeverity, this.adhesionRisk, melt);
   }
 
   private emitDiagnosticOnce(

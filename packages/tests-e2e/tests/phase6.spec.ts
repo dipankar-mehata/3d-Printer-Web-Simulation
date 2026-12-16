@@ -11,6 +11,7 @@ test('Phase 6: Guided Lab Evaluator, SHA-256 OPFS/Cache integrity modal, adaptiv
     errors.push(err.message);
   });
 
+  await page.addInitScript(() => localStorage.setItem('vlab_tutorial_completed', 'true'));
   await page.goto('/');
   await expect(page.getByTestId('renderer-badge')).toHaveText(/webgpu|webgl2/i, { timeout: 15000 });
 

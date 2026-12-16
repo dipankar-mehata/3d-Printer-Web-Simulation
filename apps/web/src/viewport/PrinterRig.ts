@@ -712,11 +712,17 @@ export function buildProceduralPrinterRig(attachCanvasTexture = true): PrinterRi
         map: createBuildPlateTexture(),
         roughness: 0.52,
         metalness: 0.18,
+        polygonOffset: true,
+        polygonOffsetFactor: 2,
+        polygonOffsetUnits: 2,
       })
     : new THREE.MeshStandardMaterial({
         color: 0x565b66,
         roughness: 0.52,
         metalness: 0.18,
+        polygonOffset: true,
+        polygonOffsetFactor: 2,
+        polygonOffsetUnits: 2,
       });
 
   const buildSheet = new THREE.Mesh(new THREE.BoxGeometry(220, 2, 220), plateMat);

@@ -9,6 +9,7 @@ import {
   extractPrinterSpaceBuffers,
   parseModelArrayBuffer,
 } from './ModelLoaders';
+import { buildParametricShapeStl } from './ParametricModelCreator';
 
 const sampleDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -86,5 +87,52 @@ describe('ModelLoaders & Overhang Metrics', () => {
     const size = new THREE.Vector3();
     parsed.geometry.boundingBox!.getSize(size);
     expect(size.x).toBeCloseTo(20, 1);
+  });
+
+  it('generates watertight STL buffers for all 6 parametric creator shapes', () => {
+    for (const kind of ['cube', 'cylinder', 'cone', 'sphere', 'arch', 'bracket'] as const) {
+      const { buffer, displayName } = buildParametricShapeStl({
+        kind,
+        widthMm: 30,
+        depthMm: 24,
+        heightMm: 20,
+        wallThicknessMm: 3,
+      });
+      const parsed = parseModelArrayBuffer(buffer, `${kind}.stl`);
+      expect(parsed.triangleCount).toBeGreaterThanOrEqual(12);
+      expect(displayName.length).toBeGreaterThan(4);
+      parsed.geometry.dispose();
+    }
+  });
+
+  it('parses a heavy 260,000-triangle binary STL into display LOD without throwing or leaking', () => {
+    const triCount = 260_000;
+    const buf = new ArrayBuffer(84 + triCount * 50);
+    const view = new DataView(buf);
+    view.setUint32(80, triCount, true);
+    for (let t = 0; t < triCount; t++) {
+      const base = 84 + t * 50;
+      const xOff = (t % 100) * 0.4;
+      const yOff = Math.floor(t / 100) * 0.01;
+      view.setFloat32(base + 8, 1, true);
+      view.setFloat32(base + 12, xOff, true);
+      view.setFloat32(base + 16, yOff, true);
+      view.setFloat32(base + 20, 0, true);
+      view.setFloat32(base + 24, xOff + 0.3, true);
+      view.setFloat32(base + 28, yOff, true);
+      view.setFloat32(base + 32, 0, true);
+      view.setFloat32(base + 36, xOff + 0.15, true);
+      view.setFloat32(base + 40, yOff + 0.3, true);
+      view.setFloat32(base + 44, 10, true);
+    }
+    const parsed = parseModelArrayBuffer(buf, 'heavy_260k.stl');
+    expect(parsed.triangleCount).toBe(triCount);
+    expect(parsed.displayGeometry).not.toBeNull();
+    const displayTris = Math.floor(
+      parsed.displayGeometry!.attributes.position!.count / 3,
+    );
+    expect(displayTris).toBeLessThanOrEqual(230_000);
+    parsed.displayGeometry?.dispose();
+    parsed.geometry.dispose();
   });
 });

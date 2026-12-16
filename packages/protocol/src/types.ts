@@ -1,4 +1,4 @@
-export type PolymerId = 'PLA' | 'PETG' | 'ABS' | 'TPU';
+export type PolymerId = 'PLA' | 'PETG' | 'ABS';
 
 export interface PolymerProfile {
   id: PolymerId;
@@ -7,12 +7,15 @@ export interface PolymerProfile {
   recommendedNozzleTemp: number;
   minNozzleTemp: number;
   maxNozzleTemp: number;
+  overheatNozzleTemp: number;
   recommendedBedTemp: number;
   minBedTemp: number;
   maxBedTemp: number;
+  overheatBedTemp: number;
   recommendedFanPercent: number;
   thermalExpansionCoeff: number;
   densityGPerCm3: number;
+  tensileMpa: number;
   maxVolumetricFlowMm3S: number;
   recommendedRetractionMm: number;
   recommendedRetractionSpeedMmS: number;
@@ -25,13 +28,16 @@ export const POLYMER_PROFILES: Record<PolymerId, PolymerProfile> = {
     tgCelsius: 60,
     recommendedNozzleTemp: 205,
     minNozzleTemp: 190,
-    maxNozzleTemp: 225,
+    maxNozzleTemp: 220,
+    overheatNozzleTemp: 230,
     recommendedBedTemp: 60,
     minBedTemp: 45,
-    maxBedTemp: 70,
+    maxBedTemp: 65,
+    overheatBedTemp: 75,
     recommendedFanPercent: 100,
     thermalExpansionCoeff: 6.8e-5,
     densityGPerCm3: 1.24,
+    tensileMpa: 55,
     maxVolumetricFlowMm3S: 15,
     recommendedRetractionMm: 5.0,
     recommendedRetractionSpeedMmS: 45,
@@ -42,13 +48,16 @@ export const POLYMER_PROFILES: Record<PolymerId, PolymerProfile> = {
     tgCelsius: 80,
     recommendedNozzleTemp: 240,
     minNozzleTemp: 225,
-    maxBedTemp: 90,
+    maxNozzleTemp: 250,
+    overheatNozzleTemp: 260,
     recommendedBedTemp: 80,
     minBedTemp: 70,
-    maxNozzleTemp: 255,
+    maxBedTemp: 85,
+    overheatBedTemp: 95,
     recommendedFanPercent: 40,
     thermalExpansionCoeff: 6.0e-5,
     densityGPerCm3: 1.27,
+    tensileMpa: 50,
     maxVolumetricFlowMm3S: 12,
     recommendedRetractionMm: 5.5,
     recommendedRetractionSpeedMmS: 40,
@@ -59,38 +68,24 @@ export const POLYMER_PROFILES: Record<PolymerId, PolymerProfile> = {
     tgCelsius: 105,
     recommendedNozzleTemp: 245,
     minNozzleTemp: 230,
-    maxNozzleTemp: 265,
+    maxNozzleTemp: 255,
+    overheatNozzleTemp: 265,
     recommendedBedTemp: 100,
-    minBedTemp: 90,
-    maxBedTemp: 115,
+    minBedTemp: 95,
+    maxBedTemp: 110,
+    overheatBedTemp: 120,
     recommendedFanPercent: 15,
     thermalExpansionCoeff: 9.0e-5,
     densityGPerCm3: 1.04,
+    tensileMpa: 42,
     maxVolumetricFlowMm3S: 13,
     recommendedRetractionMm: 4.5,
     recommendedRetractionSpeedMmS: 45,
   },
-  TPU: {
-    id: 'TPU',
-    name: 'Thermoplastic Polyurethane (TPU 95A)',
-    tgCelsius: -20,
-    recommendedNozzleTemp: 225,
-    minNozzleTemp: 210,
-    maxNozzleTemp: 240,
-    recommendedBedTemp: 50,
-    minBedTemp: 35,
-    maxBedTemp: 65,
-    recommendedFanPercent: 60,
-    thermalExpansionCoeff: 1.5e-4,
-    densityGPerCm3: 1.21,
-    maxVolumetricFlowMm3S: 4.5,
-    recommendedRetractionMm: 1.5,
-    recommendedRetractionSpeedMmS: 25,
-  },
 };
 
-export type InfillPattern = 'grid' | 'gyroid' | 'cubic' | 'lines';
-export type BedAdhesionType = 'none' | 'skirt' | 'brim' | 'raft';
+export type InfillPattern = 'grid' | 'honeycomb' | 'gyroid';
+export type SupportStyle = 'tree' | 'standard';
 export type FilamentFinish = 'off-white' | 'cool-gray' | 'charcoal';
 export type PostPrintStage = 'none' | 'completed' | 'cleaning' | 'cleaned';
 
@@ -102,6 +97,7 @@ export interface SlicerParams {
   topBottomLayers: number;
   infillDensityPercent: number;
   infillPattern: InfillPattern;
+  infillAngleDeg: number;
   printSpeedMmS: number;
   travelSpeedMmS: number;
   firstLayerSpeedMmS: number;
@@ -110,9 +106,9 @@ export interface SlicerParams {
   fanPercent: number;
   retractionDistanceMm: number;
   retractionSpeedMmS: number;
-  adhesionType: BedAdhesionType;
-  brimWidthMm: number;
   supportsEnabled: boolean;
+  supportStyle: SupportStyle;
+  supportDensityPercent: number;
   overhangThresholdDeg: number;
   treeBranchAngleDeg: number;
   treeMergeDistanceMm: number;
@@ -129,6 +125,7 @@ export const DEFAULT_SLICER_PARAMS: SlicerParams = {
   topBottomLayers: 4,
   infillDensityPercent: 20,
   infillPattern: 'gyroid',
+  infillAngleDeg: 45,
   printSpeedMmS: 60,
   travelSpeedMmS: 150,
   firstLayerSpeedMmS: 25,
@@ -137,9 +134,9 @@ export const DEFAULT_SLICER_PARAMS: SlicerParams = {
   fanPercent: 100,
   retractionDistanceMm: 5.0,
   retractionSpeedMmS: 45,
-  adhesionType: 'skirt',
-  brimWidthMm: 5.0,
   supportsEnabled: false,
+  supportStyle: 'tree',
+  supportDensityPercent: 20,
   overhangThresholdDeg: 45,
   treeBranchAngleDeg: 40,
   treeMergeDistanceMm: 4.5,
@@ -166,6 +163,7 @@ export interface MachineConfig {
   autoBedLevelingEnabled: boolean;
   bedCornerOffsets: BedCornerOffsets;
   manualLevelingCompleted: boolean;
+  extrusionFlowPercent: number;
 }
 
 export const DEFAULT_MACHINE_CONFIG: MachineConfig = {
@@ -184,6 +182,7 @@ export const DEFAULT_MACHINE_CONFIG: MachineConfig = {
     backRightMm: 0.0,
   },
   manualLevelingCompleted: false,
+  extrusionFlowPercent: 100,
 };
 
 export type CameraPreset = 'isometric' | 'nozzle' | 'top' | 'cross-section';
@@ -197,7 +196,14 @@ export type LabScenarioId =
   | 'lab-5-infill-efficiency'
   | 'lab-6-fault-diagnosis';
 
-export type FaultType = 'bed_adhesion' | 'warping' | 'stringing' | 'overhang_sag';
+export type FaultType =
+  | 'bed_adhesion'
+  | 'warping'
+  | 'stringing'
+  | 'overhang_sag'
+  | 'overheat_nozzle'
+  | 'overheat_bed'
+  | 'heat_buildup';
 export type DiagnosticSeverity = 'info' | 'warning' | 'critical';
 
 export interface DiagnosticEvent {
@@ -232,7 +238,6 @@ export interface SanitizedLabTelemetry {
   retractionDistanceMm: number;
   retractionSpeedMmS: number;
   printSpeedMmS: number;
-  adhesionType: BedAdhesionType;
   currentLayer: number;
   totalLayers: number;
   volumetricFlowMm3S: number;

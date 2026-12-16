@@ -1,87 +1,120 @@
 @import "tailwindcss";
 
-:root {
+:root,
+html[data-theme="light"],
+html.light {
   color-scheme: light;
-  --lab-backdrop-top: #f6f6f8;
-  --lab-backdrop-floor: #eaecef;
-  --lab-surface: #ffffff;
-  --lab-glass: rgba(255, 255, 255, 0.82);
-  --lab-recessed: #f3f4f6;
-  --lab-border: #e4e4e7;
-  --lab-ink: #111113;
-  --lab-slate: #52525b;
-  --lab-muted: #71717a;
+  --bg-app: #f6f7f9;
+  --bg-surface: rgba(255, 255, 255, 0.9);
+  --bg-elevated: #ffffff;
+  --bg-viewport: #eff1f5;
+  --bg-recessed: #f3f4f6;
+  --border-subtle: #e2e5eb;
+  --text-primary: #111317;
+  --text-secondary: #525866;
+  --accent: #111317;
+  --accent-fg: #ffffff;
+  --danger: #dc2626;
+  --warning: #d97706;
+  --success: #16a34a;
 }
 
+html[data-theme="dark"],
 html.dark {
   color-scheme: dark;
-  --lab-backdrop-top: #111113;
-  --lab-backdrop-floor: #18181b;
-  --lab-surface: #18181b;
-  --lab-glass: rgba(24, 24, 27, 0.86);
-  --lab-recessed: #27272a;
-  --lab-border: #27272a;
-  --lab-ink: #f4f4f5;
-  --lab-slate: #a1a1aa;
-  --lab-muted: #71717a;
-}
-
-html.dark .bg-white,
-html.dark .bg-white\/85,
-html.dark .bg-white\/88,
-html.dark .bg-white\/90,
-html.dark .bg-white\/92,
-html.dark .bg-white\/95 {
-  background-color: rgba(24, 24, 27, 0.9) !important;
-}
-
-html.dark .bg-\[\#F3F4F6\],
-html.dark .bg-\[\#FAFAFA\] {
-  background-color: #27272a !important;
-}
-
-html.dark .border-\[\#E4E4E7\],
-html.dark .border-\[\#D4D4D8\] {
-  border-color: #3f3f46 !important;
-}
-
-html.dark .text-\[\#111113\],
-html.dark .text-\[\#27272A\] {
-  color: #f4f4f5 !important;
-}
-
-html.dark .text-\[\#52525B\],
-html.dark .text-\[\#71717A\] {
-  color: #a1a1aa !important;
-}
-
-html.dark .bg-\[\#111113\] {
-  background-color: #f4f4f5 !important;
-  color: #111113 !important;
-}
-
-html.dark .bg-\[\#111113\] .text-white,
-html.dark .bg-\[\#111113\] {
-  color: #111113 !important;
+  --bg-app: #0d0f13;
+  --bg-surface: rgba(21, 24, 32, 0.9);
+  --bg-elevated: #1d212b;
+  --bg-viewport: #12151c;
+  --bg-recessed: #1d212b;
+  --border-subtle: #2a303d;
+  --text-primary: #f3f4f6;
+  --text-secondary: #9ca3af;
+  --accent: #f3f4f6;
+  --accent-fg: #111317;
+  --danger: #ef4444;
+  --warning: #f59e0b;
+  --success: #22c55e;
 }
 
 html,
 body,
 #root {
-  height: 100%;
+  height: 100dvh;
+  width: 100%;
   margin: 0;
   padding: 0;
   overflow: hidden;
-  background: linear-gradient(180deg, var(--lab-backdrop-top) 0%, var(--lab-backdrop-floor) 100%);
-  color: var(--lab-ink);
+  overscroll-behavior: none;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
   font-family: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.safe-area-shell {
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-/* Crisp light scrollbar styling */
+/* Dark/Light semantic utility synchronization */
+html.dark .bg-white,
+html.dark .bg-white\/85,
+html.dark .bg-white\/88,
+html.dark .bg-white\/90,
+html.dark .bg-white\/92,
+html.dark .bg-white\/95 {
+  background-color: var(--bg-surface) !important;
+}
+
+html.dark .bg-\[\#F3F4F6\],
+html.dark .bg-\[\#FAFAFA\] {
+  background-color: var(--bg-recessed) !important;
+}
+
+html.dark .border-\[\#E4E4E7\],
+html.dark .border-\[\#D4D4D8\] {
+  border-color: var(--border-subtle) !important;
+}
+
+html.dark .text-\[\#111113\],
+html.dark .text-\[\#27272A\] {
+  color: var(--text-primary) !important;
+}
+
+html.dark .text-\[\#52525B\],
+html.dark .text-\[\#71717A\] {
+  color: var(--text-secondary) !important;
+}
+
+html.dark .bg-\[\#111113\] {
+  background-color: var(--accent) !important;
+  color: var(--accent-fg) !important;
+}
+
+html.dark .hover\:bg-\[\#F3F4F6\]:hover,
+html.dark .hover\:bg-\[\#FAFAFA\]:hover {
+  background-color: #262b38 !important;
+}
+
+html.dark .hover\:text-\[\#111113\]:hover {
+  color: var(--text-primary) !important;
+}
+
+html.dark select,
+html.dark input[type="text"],
+html.dark input[type="number"] {
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+
 ::-webkit-scrollbar {
   width: 5px;
   height: 5px;
@@ -96,41 +129,19 @@ body,
   border-radius: 9999px;
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: #a1a1aa;
+html.dark ::-webkit-scrollbar-thumb {
+  background: #333a4a;
 }
 
-/* Compact light uPlot styling */
 .uplot .u-legend {
   font-size: 10px;
-  color: #52525b;
+  color: var(--text-secondary);
   padding-top: 4px;
 }
 
-html.dark .uplot .u-legend {
-  color: #a1a1aa;
-}
-
-html.dark ::-webkit-scrollbar-thumb {
-  background: #3f3f46;
-}
-
-html.dark ::-webkit-scrollbar-thumb:hover {
-  background: #52525b;
-}
-
-html.dark .hover\:bg-\[\#F3F4F6\]:hover,
-html.dark .hover\:bg-\[\#FAFAFA\]:hover {
-  background-color: #27272a !important;
-}
-
-html.dark .hover\:text-\[\#111113\]:hover {
-  color: #f4f4f5 !important;
-}
-
-html.dark select,
-html.dark input[type="text"],
-html.dark input[type="number"] {
-  background-color: #1f2229;
-  color: #f4f4f5;
+@media (max-width: 767px) {
+  .touch-target {
+    min-height: 44px;
+    min-width: 44px;
+  }
 }
