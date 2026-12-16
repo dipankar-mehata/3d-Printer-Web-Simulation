@@ -1,0 +1,563 @@
+================================================================================
+ZERO-COST, OPEN-SOURCE 3D PRINTING (FDM) VIRTUAL LAB
+COMPLETE SYSTEM ARCHITECTURE, ALGORITHMS & LINE-BY-LINE CODE DOCUMENTATION
+================================================================================
+
+1. PROJECT OVERVIEW & PLAIN-ENGLISH WORKING GUIDE
+--------------------------------------------------------------------------------
+The 3D Printing Virtual Lab is a 100% client-side, local-first FDM 3D printing
+simulator, slicer, and AI engineering tutor that runs entirely in the browser
+at $0/month recurring server cost via static Cloudflare Pages hosting.
+1) Prepare: Load a sample STL or drop a custom .stl/.obj/.3mf/.gcode file.
+   Adjust material, layer height, infill, or organic tree supports; reactive
+   WASM slicing streams updated layers and support trees in real time.
+2) Print: sim.worker.ts executes G28 homing, G29 5x5 bed probing, thermal RC
+   ramp-up, prime line, and continuous bead deposition from the brass nozzle
+   with live spool rotation, flexing PTFE filament feed, and 4 failure modes.
+3) Finish: Completed part and tree supports remain on the bed. Clean Up
+   Supports detaches only support structures; Remove Part resets for a new print.
+
+2. COMPLETE SYSTEM ARCHITECTURE & CONSTRAINTS
+--------------------------------------------------------------------------------
+- Hosting: Cloudflare Pages Free Tier; every static asset < 25 MiB.
+- Cross-Origin Isolation: COOP: same-origin, COEP: credentialless (allows
+  Hugging Face Hub model fetches while enabling SharedArrayBuffer + fallback).
+- Permissive Licenses Only: MIT, Apache-2.0, BSD, ISC, BSL-1.0 (0 copyleft).
+- Workers: Main UI Thread + slicer.worker.ts + sim.worker.ts + ai.worker.ts.
+
+3. SYSTEM FLOWCHARTS
+--------------------------------------------------------------------------------
+Flowchart 1: End-to-End User Lifecycle
++--------------+     +-------------------+     +-----------------------+
+|  1. Prepare  | --> | Reactive Slicing  | --> | 2. Print (Sim Worker) |
+| Load STL/OBJ |     | slicer.worker.ts  |     | G28 -> G29 -> Heat    |
+| 3MF / .gcode |     | 10-layer batches  |     | Prime -> Layer Beads  |
++--------------+     +-------------------+     +-----------------------+
+                                                           |
+                                                           v
++-------------------+     +--------------------+     +-----------------+
+| Reset to Prepare  | <-- | Clean Up Supports  | <-- |   3. Finish     |
+| Remove Part & New |     | Detach SupportPool |     | Part + Supports |
++-------------------+     +--------------------+     +-----------------+
+
+Flowchart 2: Real-Time Reactive Side-Panel -> Slicer -> Viewport
+Side-Panel Slider/Toggle (0ms toggle / 120ms slider debounce)
+   |
+   +--> Increment monotonic sliceJobId (cancel stale in-flight job)
+   |
+   +--> Immediate 60fps GPU overhang mask update (DefectShaders.ts)
+   |
+   +--> slicer.worker.ts (Rust/WASM) streams 10-layer batches
+           |
+           +--> SupportTreeMesh + ExtrusionPool preview + ETA/mass
+           +--> On Done: compileGcodeTimeline -> loadTimeline -> sim.worker
+
+Flowchart 3: Deterministic Layer Scrubber State Machine
+scrubToLayer(targetLayer, ++scrubEpoch)
+   |
+   +--> Lookup layerEndSegment[targetLayer - 1] -> targetSegIdx
+   |
+   +--> Forward (target > current):
+   |      Reveal ALL segments [0 .. targetSegIdx] via drawRange
+   |      (Zero floating gaps; every intermediate layer is solid)
+   |
+   +--> Backward (target < current):
+   |      Clamp drawRange back to partCountAtSeg[targetSegIdx]
+   |      Reset sim cursor = targetSeg.cmdIdx + 1, ePos = targetSeg.eCum
+   |      (Zero buffer append, zero overwriting, zero duplication)
+   |
+   +--> Sync PrinterRig (X, Y, Z, leadscrews, PTFE, spool) to targetSeg
+
+Flowchart 4: Physics & 4-Mode Deterministic Failure Detection
+Fixed-Timestep Loop (dt = 1/120s * 1x..100x)
+   |-- Thermal RC ODE (Nozzle tau=11s/48s, Bed tau=22s/95s)
+   |-- Trapezoidal Lookahead + Volumetric Flow Q = w * h * v
+   |
+   +--> [1] Bed Adhesion / Spaghetti: zOffset > 0.14mm or unheated/unleveled
+   +--> [2] Corner Warping: ABS/PETG bedTemp < Tg - 15C + high fan
+   +--> [3] Stringing / Oozing: retraction < 2.5mm + high nozzleTemp
+   +--> [4] Overhang Sagging: overhangRatio > 0.08 without supports
+
+Flowchart 5: 4-Layer Guardrailed Hybrid RAG & 3-Tier AI Ladder
+User Query -> [Layer 1] Regex Injection + bge-small-en-v1.5 Cosine >= 0.38
+                 |-- Blocked --> Deterministic Refusal (LLM not invoked)
+                 v Allowed
+              [Layer 2] Inject <lab_telemetry readonly="true"> XML
+                 v
+              [Layer 3] Tier 1 WebLLM -> Tier 2 wllama -> Tier 3 Extractive RAG
+                 v
+              [Layer 4] Verify JSON + every cited chunk_id in top-k
+                 |-- Invalid --> Deterministic Extractive Fallback
+
+4. CORE ALGORITHMS & MATHEMATICAL MODELS
+--------------------------------------------------------------------------------
+- Overhang Detection: n . (0, 0, -1) > cos(90 - theta_crit).
+- Contour Slicing: O(N + K) Z-plane edge-bucket intersection + loop chaining.
+- Organic Tree Supports: Vanek/Rahm top-down growth <= 45 deg lean angle,
+  2D clearance SDFs for O(1) collision avoidance, area-weighted branch merging.
+- Thermal RC ODE: dT/dt = clamp((T_target - T_actual) / tau, -maxRate, maxRate).
+- Volumetric Flow: Q = lineWidthMm * layerHeightMm * feedrateMmS (mm^3/s).
+- Deterministic Scrubber: Pre-indexed monotonic segment timeline with prefix
+  bead counts per segment so forward/backward scrubbing updates drawRange in O(1).
+
+5. COMPLETE FILE-BY-FILE & DECLARATION WALKTHROUGH
+--------------------------------------------------------------------------------
+[FILE] packages/protocol/src/commands.ts (144 lines)
+Role: Binary G-code command ring buffer (Uint8Array opcodes + Float32Array 10-float payloads) and GcodeTimeline/TimelineSegment definitions.
+Key Declarations & Line Anchors:
+  L   1: FeatureTypeCode -> export const FeatureTypeCode = {
+  L  13: FeatureTypeValue -> export type FeatureTypeValue = (typeof FeatureTypeCode)[keyof typeof FeatureTypeCode];
+  L  15: CommandOpcode -> export const CommandOpcode = {
+  L  32: CommandOpcodeValue -> export type CommandOpcodeValue = (typeof CommandOpcode)[keyof typeof CommandOpcode];
+  L  38: CMD_PAYLOAD_STRIDE -> export const CMD_PAYLOAD_STRIDE = 9;
+  L  40: GcodeDialect -> export type GcodeDialect = 'marlin' | 'klipper' | 'cura' | 'prusaslicer' | 'orca' | 'bambu';
+  L  42: TimelineSegment -> export interface TimelineSegment {
+  L  61: GcodeTimeline -> export interface GcodeTimeline {
+  L  72: CompiledCommandBuffer -> export interface CompiledCommandBuffer {
+  L  83: CommandRecord -> export interface CommandRecord {
+  L  96: allocateCommandBuffer -> export function allocateCommandBuffer(capacity: number): {
+  L 106: writeCommand -> export function writeCommand(
+  L 125: readCommand -> export function readCommand(
+
+[FILE] packages/protocol/src/index.ts (5 lines)
+Role: Barrel re-exporting types, binary command ring buffer, SharedArrayBuffer layout, and worker RPC contracts.
+
+[FILE] packages/protocol/src/protocol.test.ts (109 lines)
+Role: Unit tests verifying lossless command packing, SharedArrayBuffer telemetry/bead ring reads, and polymer Tg constants.
+
+[FILE] packages/protocol/src/rpc.ts (248 lines)
+Role: Typed postMessage request/response unions for slicer.worker.ts, sim.worker.ts, and ai.worker.ts.
+Key Declarations & Line Anchors:
+  L  16: SlicerRequest -> export type SlicerRequest =
+  L  38: TreeBranchSegmentBatch -> export interface TreeBranchSegmentBatch {
+  L  45: ToolpathVertexBatch -> export interface ToolpathVertexBatch {
+  L  52: SlicerResponse -> export type SlicerResponse =
+  L  99: SimRequest -> export type SimRequest =
+  L 150: SimResponse -> export type SimResponse =
+  L 185: CitationChunk -> export interface CitationChunk {
+  L 194: AssistantResponsePayload -> export interface AssistantResponsePayload {
+  L 204: AiRequest -> export type AiRequest =
+  L 223: AiResponse -> export type AiResponse =
+
+[FILE] packages/protocol/src/sab.ts (316 lines)
+Role: SharedArrayBuffer atomic header slots, 60Hz telemetry slots, bed mesh array, and packed bead ring buffer.
+Key Declarations & Line Anchors:
+  L   4: SimLifecycleState -> export const SimLifecycleState = {
+  L  17: SimLifecycleCode -> export type SimLifecycleCode = (typeof SimLifecycleState)[keyof typeof SimLifecycleState];
+  L  19: LIFECYCLE_LABELS -> export const LIFECYCLE_LABELS: Record<SimLifecycleCode, string> = {
+  L  32: FaultMask -> export const FaultMask = {
+  L  40: decodeFaultMask -> export function decodeFaultMask(mask: number): FaultType[] {
+  L  49: EndstopBit -> export const EndstopBit = {
+  L  56: SAB_HEADER_SLOTS -> export const SAB_HEADER_SLOTS = 16; // 64 bytes
+  L  57: SAB_TELEMETRY_SLOTS -> export const SAB_TELEMETRY_SLOTS = 32; // 128 bytes
+  L  58: SAB_BED_MESH_SLOTS -> export const SAB_BED_MESH_SLOTS = 25; // 100 bytes (padded to 128)
+  L  59: BEAD_FLOAT_STRIDE -> export const BEAD_FLOAT_STRIDE = 10;
+  L  60: DEFAULT_BEAD_RING_CAPACITY -> export const DEFAULT_BEAD_RING_CAPACITY = 65536;
+  L  62: SAB_HEADER_OFFSET -> export const SAB_HEADER_OFFSET = 0;
+  L  63: SAB_TELEMETRY_OFFSET -> export const SAB_TELEMETRY_OFFSET = 64;
+  L  64: SAB_BED_MESH_OFFSET -> export const SAB_BED_MESH_OFFSET = 192;
+  L  65: SAB_BEAD_RING_OFFSET -> export const SAB_BEAD_RING_OFFSET = 320;
+  L  67: computeSabByteLength -> export function computeSabByteLength(beadRingCapacity = DEFAULT_BEAD_RING_CAPACITY): number {
+  L  71: HeaderSlot -> export const HeaderSlot = {
+  L  87: TelemetrySlot -> export const TelemetrySlot = {
+  L 121: BeadSegment -> export interface BeadSegment {
+  L 135: TelemetryFrameSnapshot -> export interface TelemetryFrameSnapshot {
+  L 183: TransferableFrameBatch -> export interface TransferableFrameBatch {
+  L 190: SabViews -> export interface SabViews {
+  L 199: createSabViews -> export function createSabViews(
+  L 214: packBeadSegment -> export function packBeadSegment(
+  L 232: unpackBeadSegment -> export function unpackBeadSegment(source: Float32Array, slotIndex: number): BeadSegment {
+  L 252: readSnapshotFromArrays -> export function readSnapshotFromArrays(
+  L 309: isCrossOriginIsolatedCapable -> export function isCrossOriginIsolatedCapable(): boolean {
+
+[FILE] packages/protocol/src/types.ts (249 lines)
+Role: Canonical TypeScript domain types, polymer Tg/thermal profiles, default slicer/machine configs, and lab scenario metadata.
+Key Declarations & Line Anchors:
+  L   1: PolymerId -> export type PolymerId = 'PLA' | 'PETG' | 'ABS' | 'TPU';
+  L   3: PolymerProfile -> export interface PolymerProfile {
+  L  21: POLYMER_PROFILES -> export const POLYMER_PROFILES: Record<PolymerId, PolymerProfile> = {
+  L  92: InfillPattern -> export type InfillPattern = 'grid' | 'gyroid' | 'cubic' | 'lines';
+  L  93: BedAdhesionType -> export type BedAdhesionType = 'none' | 'skirt' | 'brim' | 'raft';
+  L  94: FilamentFinish -> export type FilamentFinish = 'off-white' | 'cool-gray' | 'charcoal';
+  L  95: PostPrintStage -> export type PostPrintStage = 'none' | 'completed' | 'cleaning' | 'cleaned';
+  L  97: SlicerParams -> export interface SlicerParams {
+  L 124: DEFAULT_SLICER_PARAMS -> export const DEFAULT_SLICER_PARAMS: SlicerParams = {
+  L 151: BedCornerOffsets -> export interface BedCornerOffsets {
+  L 158: MachineConfig -> export interface MachineConfig {
+  L 171: DEFAULT_MACHINE_CONFIG -> export const DEFAULT_MACHINE_CONFIG: MachineConfig = {
+  L 189: CameraPreset -> export type CameraPreset = 'isometric' | 'nozzle' | 'top' | 'cross-section';
+  L 191: LabScenarioId -> export type LabScenarioId =
+  L 200: FaultType -> export type FaultType = 'bed_adhesion' | 'warping' | 'stringing' | 'overhang_sag';
+  L 201: DiagnosticSeverity -> export type DiagnosticSeverity = 'info' | 'warning' | 'critical';
+  L 203: DiagnosticEvent -> export interface DiagnosticEvent {
+  L 214: SanitizedLabTelemetry -> export interface SanitizedLabTelemetry {
+  L 242: InferenceTier -> export type InferenceTier = 'webgpu' | 'cpu-wasm' | 'extractive';
+  L 244: ModelTransform -> export interface ModelTransform {
+
+[FILE] crates/slicer-wasm/src/contour_slicer.rs (248 lines)
+Role: O(N + K) edge-bucket Z-plane triangle intersection and quantized closed-loop contour chaining.
+Key Declarations & Line Anchors:
+  L   5: Point2 -> pub struct Point2 {
+  L  11: ContourLoop -> pub struct ContourLoop {
+  L  17: LayerSlice -> pub struct LayerSlice {
+  L  23: signed_area_2d -> pub fn signed_area_2d(pts: &[Point2]) -> f32 {
+  L  37: Seg2 -> struct Seg2 {
+  L  42: quantize_pt -> fn quantize_pt(p: Point2) -> (i64, i64) {
+  L  46: intersect_triangle_z -> fn intersect_triangle_z(
+  L 110: chain_segments_into_loops -> fn chain_segments_into_loops(segments: &[Seg2]) -> Vec<ContourLoop> {
+  L 186: slice_mesh_contours -> pub fn slice_mesh_contours(
+
+[FILE] crates/slicer-wasm/src/gcode_emitter.rs (112 lines)
+Role: Marlin/Klipper G-code emitter with ;LAYER: and ;TYPE: tags and volumetric E-extrusion calculation.
+Key Declarations & Line Anchors:
+  L   3: feature_type_tag -> pub fn feature_type_tag(feature: FeatureType) -> &'static str {
+  L  16: emit_start_gcode -> pub fn emit_start_gcode(
+  L  42: emit_end_gcode -> pub fn emit_end_gcode() -> &'static str {
+  L  46: emit_layer_gcode -> pub fn emit_layer_gcode(
+
+[FILE] crates/slicer-wasm/src/lib.rs (340 lines)
+Role: wasm-bindgen entry point orchestrating mesh repair, contour slicing, organic tree supports, toolpath planning, and streaming 10-layer batches.
+Key Declarations & Line Anchors:
+  L  17: WasmSlicerConfig -> pub struct WasmSlicerConfig {
+  L  45: SliceSummary -> pub struct SliceSummary {
+  L  56: slicer_abi_version -> pub fn slicer_abi_version() -> String {
+  L  61: slicer_simd_enabled -> pub fn slicer_simd_enabled() -> bool {
+  L  66: validate_and_align_mesh -> pub fn validate_and_align_mesh(
+  L  78: slice_mesh_streaming -> pub fn slice_mesh_streaming(
+
+[FILE] crates/slicer-wasm/src/mesh_repair.rs (175 lines)
+Role: Watertightness half-edge check, degenerate triangle removal, minZ=0 bed alignment, and overhang area ratio.
+Key Declarations & Line Anchors:
+  L   4: Vec3 -> pub struct Vec3 {
+  L  11: Aabb -> pub struct Aabb {
+  L  17: MeshValidationReport -> pub struct MeshValidationReport {
+  L  28: repair_and_align_mesh -> pub fn repair_and_align_mesh(
+
+[FILE] crates/slicer-wasm/src/toolpath_planner.rs (481 lines)
+Role: Clipper2 inward perimeter offsetting, Grid/Gyroid/Cubic/Lines infill clipping, and Skirt/Brim/Raft generation.
+Key Declarations & Line Anchors:
+  L   7: CLIP_SCALE -> const CLIP_SCALE: f64 = 1000.0;
+  L  11: FeatureType -> pub enum FeatureType {
+  L  24: InfillPattern -> pub enum InfillPattern {
+  L  33: AdhesionType -> pub enum AdhesionType {
+  L  41: ToolpathSegment -> pub struct ToolpathSegment {
+  L  55: extrusion_e_delta -> pub fn extrusion_e_delta(
+  L  68: to_paths64 -> fn to_paths64(contours: &[ContourLoop]) -> Paths64 {
+  L  82: emit_closed_paths -> fn emit_closed_paths(
+  L 122: paths_bbox -> fn paths_bbox(paths: &Paths64) -> (f64, f64, f64, f64) {
+  L 140: clip_open_lines_to_region -> fn clip_open_lines_to_region(
+  L 195: generate_rotated_hatch_lines -> fn generate_rotated_hatch_lines(
+  L 239: LayerPlanParams -> pub struct LayerPlanParams {
+  L 256: plan_layer_toolpaths -> pub fn plan_layer_toolpaths(
+
+[FILE] crates/slicer-wasm/src/tree_support.rs (474 lines)
+Role: Vanek/Rahm organic tree support generator with 2D clearance SDFs, <=45-deg lean angle, and area-weighted branch merging.
+Key Declarations & Line Anchors:
+  L   8: CLIP_SCALE -> const CLIP_SCALE: f64 = 1000.0;
+  L  11: TreeBranchSegment -> pub struct TreeBranchSegment {
+  L  24: TreeSupportConfig -> pub struct TreeSupportConfig {
+  L  45: LayerSdfGrid -> struct LayerSdfGrid {
+  L 153: contour_to_path64 -> fn contour_to_path64(contour: &ContourLoop) -> Path64 {
+  L 162: contours_to_paths64 -> fn contours_to_paths64(contours: &[ContourLoop]) -> Paths64 {
+  L 166: path64_bbox -> fn path64_bbox(path: &Path64) -> (f32, f32, f32, f32) {
+  L 182: point_in_path64 -> fn point_in_path64(x: f32, y: f32, path: &Path64) -> bool {
+  L 202: ActiveBranch -> struct ActiveBranch {
+  L 208: TreeSupportPlan -> pub struct TreeSupportPlan {
+  L 216: generate_tree_supports -> pub fn generate_tree_supports(
+
+[FILE] apps/web/src/App.test.ts (10 lines)
+Role: Smoke test verifying @lab/protocol defaults and SharedArrayBuffer byte-length computation.
+
+[FILE] apps/web/src/App.tsx (8 lines)
+Role: Root application component rendering WorkspaceShell (WASM runs inside slicer.worker.ts).
+
+[FILE] apps/web/src/app/WorkspaceShell.tsx (29 lines)
+Role: 4-zone viewport-first workspace shell hosting CommandBar, SlicerDrawer, ViewportPane, TelemetryDrawer, ChatbotDrawer, and StorageModal.
+Key Declarations & Line Anchors:
+  L   8: WorkspaceShell -> export function WorkspaceShell() {
+
+[FILE] apps/web/src/components/ChatbotDrawer.tsx (294 lines)
+Role: Slide-over AI Lab Assistant drawer with read-only telemetry context pills, 3-tier selector, and clickable KB citations.
+Key Declarations & Line Anchors:
+  L   7: ChatbotDrawer -> export function ChatbotDrawer() {
+
+[FILE] apps/web/src/components/CommandBar.tsx (346 lines)
+Role: Floating top header with Lab selector, 1. Prepare -> 2. Print -> 3. Finish flow pill, Upload File, Print/Pause, and Export menu.
+Key Declarations & Line Anchors:
+  L  22: CommandBar -> export function CommandBar() {
+
+[FILE] apps/web/src/components/SlicerDrawer.tsx (867 lines)
+Role: Collapsible left panel with Simple/Advanced segmented tabs, Custom G-Code card, live rig controls, and reactive slicer sliders.
+Key Declarations & Line Anchors:
+  L  32: SliderRow -> function SliderRow(props: {
+  L  76: FINISH_OPTIONS -> const FINISH_OPTIONS: { id: FilamentFinish; label: string; hex: string }[] = [
+  L  82: SlicerDrawer -> export function SlicerDrawer() {
+
+[FILE] apps/web/src/components/StorageModal.tsx (108 lines)
+Role: OPFS/Cache API storage inspector with SHA-256 static asset integrity verification and one-click cache clear.
+Key Declarations & Line Anchors:
+  L  11: StorageModal -> export function StorageModal() {
+
+[FILE] apps/web/src/components/TelemetryChart.tsx (106 lines)
+Role: uPlot Canvas-2D 60Hz rolling time-series chart styled in crisp monochrome ink lines on white.
+Key Declarations & Line Anchors:
+  L   6: WINDOW_SAMPLES -> const WINDOW_SAMPLES = 120;
+  L   8: TelemetryChart -> export function TelemetryChart() {
+
+[FILE] apps/web/src/components/TelemetryDrawer.tsx (249 lines)
+Role: Collapsible right slide-over drawer for 60Hz uPlot charts, Print Diagnostics feed, and Guided Lab 1-6 evaluator.
+Key Declarations & Line Anchors:
+  L  16: TelemetryDrawer -> export function TelemetryDrawer() {
+
+[FILE] apps/web/src/components/ViewportPane.tsx (1011 lines)
+Role: Center 3D viewport host wiring ViewportScene, SlicerWorkerBridge, SimWorkerBridge, drag-and-drop, layer scrubber, and post-print bar.
+Key Declarations & Line Anchors:
+  L  38: CAMERA_PRESETS -> const CAMERA_PRESETS: { id: CameraPreset; label: string }[] = [
+  L  45: SPEED_OPTIONS -> const SPEED_OPTIONS = [1, 10, 50, 100];
+  L  47: ViewportPane -> export function ViewportPane() {
+
+[FILE] apps/web/src/diagnostics/labEvaluator.test.ts (124 lines)
+Role: Unit tests verifying deterministic pass/fail criteria across Labs 1-6.
+
+[FILE] apps/web/src/diagnostics/labEvaluator.ts (245 lines)
+Role: Deterministic auto-grader evaluating objective checklists for Sandbox + Labs 1 through 6.
+Key Declarations & Line Anchors:
+  L   4: EvaluatedObjective -> export interface EvaluatedObjective {
+  L  11: LabEvaluationResult -> export interface LabEvaluationResult {
+  L  19: evaluateLabProgress -> export function evaluateLabProgress(state: LabStoreState): LabEvaluationResult {
+
+[FILE] apps/web/src/index.css (137 lines)
+Role: Tailwind CSS v4 entrypoint forcing light monochromatic studio theme tokens and tabular-nums.
+
+[FILE] apps/web/src/main.tsx (11 lines)
+Role: React 19 strict-mode root mount importing index.css and App.
+
+[FILE] apps/web/src/storage/opfsManager.ts (148 lines)
+Role: OPFS + Cache API + SHA-256 verification and clear-cache utilities.
+Key Declarations & Line Anchors:
+  L   1: OpfsCacheEntry -> export interface OpfsCacheEntry {
+  L   7: StorageInventory -> export interface StorageInventory {
+  L  16: computeSha256Hex -> export async function computeSha256Hex(buffer: ArrayBuffer): Promise<string> {
+  L  26: writeOpfsFileWithDigest -> export async function writeOpfsFileWithDigest(
+  L  45: inspectLocalStorageInventory -> export async function inspectLocalStorageInventory(verifyStaticAssets = false): Promise<StorageI
+  L 129: clearAllLocalCachesAndOpfs -> export async function clearAllLocalCachesAndOpfs(): Promise<void> {
+
+[FILE] apps/web/src/store/useLabStore.ts (801 lines)
+Role: Zustand store managing lab scenarios, slicer/machine/transform state, 3-stage post-print state, and non-React transientTelemetry.
+Key Declarations & Line Anchors:
+  L  28: TransformMode -> export type TransformMode = 'translate' | 'rotate' | 'scale';
+  L  30: SampleModelDescriptor -> export interface SampleModelDescriptor {
+  L  37: SAMPLE_MODELS -> export const SAMPLE_MODELS: SampleModelDescriptor[] = [
+  L  64: LoadedModelMetadata -> export interface LoadedModelMetadata {
+  L  76: VisibilityFilters -> export interface VisibilityFilters {
+  L  84: ChatMessage -> export interface ChatMessage {
+  L 101: LabObjectiveState -> export interface LabObjectiveState {
+  L 107: LabDefinition -> export interface LabDefinition {
+  L 115: LAB_DEFINITIONS -> export const LAB_DEFINITIONS: Record<LabScenarioId, LabDefinition> = {
+  L 192: TransientTelemetry -> export interface TransientTelemetry {
+  L 235: transientTelemetry -> export const transientTelemetry: TransientTelemetry = {
+  L 278: ViewportActions -> export interface ViewportActions {
+  L 295: LabStoreState -> export interface LabStoreState {
+  L 429: DEFAULT_TRANSFORM -> const DEFAULT_TRANSFORM: ModelTransform = {
+  L 435: useLabStore -> export const useLabStore = create<LabStoreState>((set, get) => ({
+  L 769: buildSanitizedTelemetrySnapshot -> export function buildSanitizedTelemetrySnapshot(state: LabStoreState): SanitizedLabTelemetry {
+
+[FILE] apps/web/src/viewport/DefectShaders.ts (107 lines)
+Role: TSL node material evaluating real-time overhang mask n.(0,0,-1) > cos(theta_crit) and warping/sagging vertex displacements.
+Key Declarations & Line Anchors:
+  L  17: OverhangMaterialBundle -> export interface OverhangMaterialBundle {
+  L  34: createPartOverhangMaterial -> export function createPartOverhangMaterial(initialThresholdDeg = 45): OverhangMaterialBundle {
+  L 101: POLYMER_COLORS -> export const POLYMER_COLORS: Record<string, number> = {
+
+[FILE] apps/web/src/viewport/ExtrusionPool.test.ts (111 lines)
+Role: Unit tests verifying 55,000+ bead packing (<15 slabs), 4-gon LOD switch, and non-duplicating forward/backward timeline scrubbing.
+
+[FILE] apps/web/src/viewport/ExtrusionPool.ts (1246 lines)
+Role: Chunked BufferGeometry extrusion pools (ExtrusionPool + SupportExtrusionPool) with TSL cooling sheen, defect shaders, and O(1) drawRange scrubbing.
+Key Declarations & Line Anchors:
+  L  24: BEADS_PER_SLAB -> export const BEADS_PER_SLAB = 16384;
+  L  25: MAX_SLABS_PER_POOL -> export const MAX_SLABS_PER_POOL = 12; // Keeps total slabs strictly < 15
+  L  27: BeadCategory -> export type BeadCategory = 'walls' | 'infill' | 'supports';
+  L  30: FEATURE_LUMA -> const FEATURE_LUMA: Record<number, number> = {
+  L  41: Slab -> interface Slab {
+  L  62: ExtrusionPool -> export class ExtrusionPool {
+  L1241: SupportExtrusionPool -> export class SupportExtrusionPool extends ExtrusionPool {
+
+[FILE] apps/web/src/viewport/ModelLoaders.test.ts (91 lines)
+Role: Unit tests for STL parsing, overhang ratio sensitivity, Lay Flat orientation, and Z-up buffer extraction.
+Key Declarations & Line Anchors:
+  L  13: sampleDir -> const sampleDir = path.resolve(
+  L  18: loadSampleStl -> function loadSampleStl(filename: string): ArrayBuffer {
+
+[FILE] apps/web/src/viewport/ModelLoaders.ts (391 lines)
+Role: STL, OBJ, and 3MF (fflate) parsers, three-mesh-bvh spatial index, Lay Flat on Face solver, and printer-space buffer extractor.
+Key Declarations & Line Anchors:
+  L   9: ParsedMeshResult -> export interface ParsedMeshResult {
+  L  17: mergeGroupGeometries -> function mergeGroupGeometries(root: THREE.Object3D): THREE.BufferGeometry {
+  L  67: checkWatertightHeuristic -> function checkWatertightHeuristic(geometry: THREE.BufferGeometry): boolean {
+  L 101: normalizeToYUpAndCenter -> function normalizeToYUpAndCenter(geometry: THREE.BufferGeometry, alreadyYUp = false): ParsedMesh
+  L 142: parseModelArrayBuffer -> export function parseModelArrayBuffer(buffer: ArrayBuffer, filename: string): ParsedMeshResult {
+  L 165: parseModelArrayBufferAsync -> export async function parseModelArrayBufferAsync(
+  L 180: OverhangStats -> export interface OverhangStats {
+  L 186: evaluateMeshMetrics -> export function evaluateMeshMetrics(
+  L 274: computeLayFlatQuaternion -> export function computeLayFlatQuaternion(
+  L 357: extractPrinterSpaceBuffers -> export function extractPrinterSpaceBuffers(
+
+[FILE] apps/web/src/viewport/PrinterRig.ts (1209 lines)
+Role: Articulated Cartesian FDM printer digital twin (GLB + procedural fallback) with rotating spool, flexing PTFE path, LCD canvas, and 4 corner knobs.
+Key Declarations & Line Anchors:
+  L   6: FILAMENT_FINISH_HEX -> export const FILAMENT_FINISH_HEX: Record<FilamentFinish, number> = {
+  L  12: DynamicFilamentPath -> export interface DynamicFilamentPath {
+  L  21: LcdDisplayController -> export interface LcdDisplayController {
+  L  34: PrinterRigNodes -> export interface PrinterRigNodes {
+  L  68: createBuildPlateTexture -> export function createBuildPlateTexture(): THREE.CanvasTexture {
+  L 152: createSpoolWindingTexture -> function createSpoolWindingTexture(): THREE.CanvasTexture {
+  L 178: createLeadscrewTexture -> function createLeadscrewTexture(): THREE.CanvasTexture {
+  L 201: createFilamentFlowTexture -> function createFilamentFlowTexture(): THREE.CanvasTexture {
+  L 221: createLcdDisplayController -> function createLcdDisplayController(): LcdDisplayController {
+  L 270: createDynamicFilamentPath -> function createDynamicFilamentPath(
+  L 468: buildProceduralPrinterRig -> export function buildProceduralPrinterRig(attachCanvasTexture = true): PrinterRigNodes {
+  L 907: bindNodesFromScene -> function bindNodesFromScene(root: THREE.Group): PrinterRigNodes | null {
+  L1058: loadPrinterRig -> export async function loadPrinterRig(
+  L1075: setPrinterFilamentFinish -> export function setPrinterFilamentFinish(nodes: PrinterRigNodes, finish: FilamentFinish): void {
+  L1081: _entryWorld -> const _entryWorld = new THREE.Vector3();
+  L1093: updatePrinterRigKinematics -> export function updatePrinterRigKinematics(
+
+[FILE] apps/web/src/viewport/SupportTreeMesh.ts (212 lines)
+Role: Progressive organic tree support branch mesh builder with dynamic capacity growth from 1,024 to 32,768 segments.
+Key Declarations & Line Anchors:
+  L   4: INITIAL_BRANCH_CAPACITY -> const INITIAL_BRANCH_CAPACITY = 1024;
+  L   5: MAX_BRANCH_SEGMENTS -> const MAX_BRANCH_SEGMENTS = 32768;
+  L   6: RADIAL_SIDES -> const RADIAL_SIDES = 8;
+  L  13: SupportTreeMesh -> export class SupportTreeMesh {
+
+[FILE] apps/web/src/viewport/ViewportScene.ts (1101 lines)
+Role: Three.js WebGPURenderer + WebGL2 fallback scene controller, studio lighting, OrbitControls, TransformControls, and 3-stage post-print animations.
+Key Declarations & Line Anchors:
+  L  43: ViewportCallbacks -> export interface ViewportCallbacks {
+  L  60: createStudioBackdropTexture -> function createStudioBackdropTexture(themeMode: 'light' | 'dark' = 'light'): THREE.CanvasTexture
+  L  82: ViewportScene -> export class ViewportScene {
+
+[FILE] apps/web/src/workers/ai.worker.ts (448 lines)
+Role: AI Web Worker loading Orama hybrid index + bge-small-en-v1.5 embeddings and running Tier 1 WebLLM / Tier 2 wllama / Tier 3 Extractive RAG.
+Key Declarations & Line Anchors:
+  L  36: getEmbedder -> async function getEmbedder(): Promise<((text: string) => Promise<number[]>) | null> {
+  L  58: embedQueryWithBudget -> async function embedQueryWithBudget(
+  L  78: ensureTierLoaded -> async function ensureTierLoaded(requestId: string, tier: InferenceTier): Promise<InferenceTier> 
+  L 179: buildConstrainedPrompt -> function buildConstrainedPrompt(
+  L 207: postBlockedAnswer -> function postBlockedAnswer(
+
+[FILE] apps/web/src/workers/aiBridge.ts (72 lines)
+Role: Main-thread bridge to ai.worker.ts.
+Key Declarations & Line Anchors:
+  L   9: AiBridgeCallbacks -> export interface AiBridgeCallbacks {
+  L  20: AiWorkerBridge -> export class AiWorkerBridge {
+
+[FILE] apps/web/src/workers/gcodeCompiler.ts (879 lines)
+Role: Multi-dialect G-code parser (Marlin/Klipper/Cura/Prusa/Orca/Bambu), G2/G3 arc subdivision, timeline builder, and bed auto-centering.
+Key Declarations & Line Anchors:
+  L  17: isSupportOrAdhesionFeature -> export function isSupportOrAdhesionFeature(feature: FeatureTypeValue): boolean {
+  L  26: FEATURE_TAG_MAP -> const FEATURE_TAG_MAP: Record<string, FeatureTypeValue> = {
+  L  62: detectDialect -> function detectDialect(headerText: string): GcodeDialect {
+  L  74: parseParam -> function parseParam(line: string, letter: string): number | null {
+  L  98: extractCommandToken -> function extractCommandToken(rawLine: string): string {
+  L 111: compileGcodeToCommandBuffer -> export function compileGcodeToCommandBuffer(gcode: string): CompiledCommandBuffer {
+  L 548: buildGcodeTimeline -> export function buildGcodeTimeline(
+  L 669: buildPreviewBeadsFromProgram -> export function buildPreviewBeadsFromProgram(
+  L 712: autoCenterGcodeToBed -> export function autoCenterGcodeToBed(
+  L 758: buildCalibrationTestGcode -> export function buildCalibrationTestGcode(opts: {
+
+[FILE] apps/web/src/workers/guardrailEngine.test.ts (118 lines)
+Role: Unit tests verifying injection/off-topic blocking, XML sanitization, extractive advisor, and citation verification.
+Key Declarations & Line Anchors:
+  L  14: SAMPLE_TELEMETRY -> const SAMPLE_TELEMETRY: SanitizedLabTelemetry = {
+  L  42: SAMPLE_CHUNKS -> const SAMPLE_CHUNKS: CitationChunk[] = [
+
+[FILE] apps/web/src/workers/guardrailEngine.ts (366 lines)
+Role: 4-layer AI guardrail engine: injection/domain gate, sanitized XML telemetry, constrained JSON prompt, and citation verifier.
+Key Declarations & Line Anchors:
+  L   8: KbCentroidsFile -> export interface KbCentroidsFile {
+  L  18: GuardrailDecision -> export interface GuardrailDecision {
+  L  25: PROMPT_INJECTION_PATTERNS -> const PROMPT_INJECTION_PATTERNS: RegExp[] = [
+  L  41: FDM_LEXICAL_TERMS -> const FDM_LEXICAL_TERMS = new Set([
+  L  59: cosineSimilarity -> export function cosineSimilarity(a: number[] | Float32Array, b: number[] | Float32Array): number
+  L  76: subtractBackgroundAndNormalize -> export function subtractBackgroundAndNormalize(
+  L  92: maxDomainCosine -> export function maxDomainCosine(
+  L 108: countFdmDomainTokens -> export function countFdmDomainTokens(query: string): number {
+  L 124: evaluateLayer1Guardrail -> export function evaluateLayer1Guardrail(
+  L 201: buildSanitizedTelemetryXml -> export function buildSanitizedTelemetryXml(t: SanitizedLabTelemetry): string {
+  L 227: buildExtractiveRagResponse -> export function buildExtractiveRagResponse(
+  L 310: verifyLlmJsonResponse -> export function verifyLlmJsonResponse(
+
+[FILE] apps/web/src/workers/sim.worker.ts (203 lines)
+Role: Dedicated simulation Web Worker writing 60Hz telemetry and bead rings to SharedArrayBuffer or Transferable batches.
+Key Declarations & Line Anchors:
+  L  26: writeTelemetryToArrays -> function writeTelemetryToArrays(
+  L  85: publishFrame -> function publishFrame(newBeads: BeadSegment[]): void {
+  L 117: startLoop -> function startLoop(): void {
+
+[FILE] apps/web/src/workers/simBridge.ts (247 lines)
+Role: Main-thread bridge to sim.worker.ts handling SAB/Transferable polling, scrubEpoch filtering, and transientTelemetry updates.
+Key Declarations & Line Anchors:
+  L  22: SimBridgeCallbacks -> export interface SimBridgeCallbacks {
+  L  37: SimWorkerBridge -> export class SimWorkerBridge {
+
+[FILE] apps/web/src/workers/simEngine.test.ts (245 lines)
+Role: Unit tests verifying G28/G29/thermal ramp, all 4 deterministic failure triggers, and non-duplicating layer scrubbing.
+
+[FILE] apps/web/src/workers/simEngine.ts (919 lines)
+Role: Fixed-timestep (1/120 s) FDM physics engine: G28 homing, G29 5x5 probe, thermal RC ODE, trapezoidal lookahead, and 4 failure modes.
+Key Declarations & Line Anchors:
+  L  19: FIXED_DT -> const FIXED_DT = 1 / 120;
+  L  20: AMBIENT_TEMP_C -> const AMBIENT_TEMP_C = 22.0;
+  L  22: SimTickResult -> export interface SimTickResult {
+  L  36: FdmSimulationEngine -> export class FdmSimulationEngine {
+  L 916: deltaEClamp -> function deltaEClamp(v: number): number {
+
+[FILE] apps/web/src/workers/slicer.worker.ts (222 lines)
+Role: Web Worker running crates/slicer-wasm with monotonic jobId cancellation and 10-layer progressive batch streaming.
+Key Declarations & Line Anchors:
+  L  16: ensureInitialized -> async function ensureInitialized(): Promise<void> {
+  L  29: tryRepairWithManifold -> function tryRepairWithManifold(
+
+[FILE] apps/web/src/workers/slicerBridge.ts (100 lines)
+Role: Main-thread RPC bridge to slicer.worker.ts with zero-copy Transferable buffers and stale jobId cancellation.
+Key Declarations & Line Anchors:
+  L   8: SlicerBridgeCallbacks -> export interface SlicerBridgeCallbacks {
+  L  20: SlicerWorkerBridge -> export class SlicerWorkerBridge {
+
+[FILE] packages/kb-pipeline/scripts/build_index.mjs (234 lines)
+Role: Offline script chunking Markdown corpus and generating kb-index.orama.json and kb-centroids.json with bge-small-en-v1.5.
+Key Declarations & Line Anchors:
+  L   7: pkgDir -> const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  L   8: corpusDir -> const corpusDir = path.join(pkgDir, 'corpus');
+  L   9: outDir -> const outDir = path.resolve(pkgDir, '..', '..', 'apps', 'web', 'public', 'kb');
+  L  11: listCorpusMarkdownFiles -> export function listCorpusMarkdownFiles(dir = corpusDir) {
+  L  20: parseFrontmatterAndSections -> function parseFrontmatterAndSections(raw) {
+  L  67: chunkText -> function chunkText(text, targetWords = 38, strideWords = 18) {
+  L  83: buildAllChunks -> export function buildAllChunks() {
+  L 111: normalizeVec -> function normalizeVec(vec) {
+  L 118: averageNormalized -> function averageNormalized(vectors) {
+  L 128: main -> async function main() {
+
+[FILE] packages/kb-pipeline/scripts/eval_guardrails.mjs (111 lines)
+Role: 160-prompt red-team benchmark evaluator verifying >=98% block rate and >=98% in-domain recall.
+Key Declarations & Line Anchors:
+  L   8: pkgDir -> const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  L   9: kbDir -> const kbDir = path.resolve(pkgDir, '..', '..', 'apps', 'web', 'public', 'kb');
+  L  10: benchPath -> const benchPath = path.join(pkgDir, 'eval', 'guardrail_benchmark.json');
+  L  12: runGuardrailBenchmark -> export async function runGuardrailBenchmark() {
+
+[FILE] packages/kb-pipeline/src/kb.test.ts (34 lines)
+Role: Vitest suite enforcing KB size <25 MiB, >=400 chunks, and >=98% guardrail benchmark accuracy.
+Key Declarations & Line Anchors:
+  L   7: pkgDir -> const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  L   8: kbDir -> const kbDir = path.resolve(pkgDir, '..', '..', 'apps', 'web', 'public', 'kb');
+
+6. SETUP, BUILD, TESTING & DEPLOYMENT
+--------------------------------------------------------------------------------
+- Install: npm install
+- Build WASM: npm run build:wasm
+- Build KB Index: npm run build:kb
+- Dev Server (COOP/COEP): npm run dev
+- Verify All: npm run license:check && npm run typecheck && npm test && npm run build && npm run verify:cloudflare

@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+.vite/
+*.tsbuildinfo
+crates/slicer-wasm/target/
+crates/slicer-wasm/pkg/
+apps/web/src/wasm/pkg/
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
+
+# Test artifacts
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+coverage/
+
+# Local environment & secrets
+.env
+.env.*
+!.env.example
+.dev.vars
+.wrangler/
+*.pem
+*.key
+*.p12
+*.crt
+*.secret

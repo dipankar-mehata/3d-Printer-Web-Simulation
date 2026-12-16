@@ -1,0 +1,244 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_MACHINE_CONFIG,
+  DEFAULT_SLICER_PARAMS,
+  FeatureTypeCode,
+  SimLifecycleState,
+} from '@lab/protocol';
+import {
+  autoCenterGcodeToBed,
+  buildCalibrationTestGcode,
+  buildPreviewBeadsFromProgram,
+  compileGcodeToCommandBuffer,
+} from './gcodeCompiler';
+import { FdmSimulationEngine } from './simEngine';
+
+describe('G-code Compiler & FDM Simulation Engine', () => {
+  it('compiles G28, G29, M109, M190, prime line, and layered G1 commands', () => {
+    const gcode = buildCalibrationTestGcode({
+      nozzleTempC: 205,
+      bedTempC: 60,
+      fanPercent: 100,
+      autoLevel: true,
+      layers: 4,
+    });
+    const compiled = compileGcodeToCommandBuffer(gcode);
+    expect(compiled.count).toBeGreaterThan(30);
+    expect(compiled.totalLayers).toBe(4);
+    expect(compiled.estimatedFilamentMm).toBeGreaterThan(20);
+  });
+
+  it('executes full pre-print lifecycle (G28 -> G29 -> thermal ODE -> prime -> printing -> cooldown)', () => {
+    const gcode = buildCalibrationTestGcode({
+      nozzleTempC: 205,
+      bedTempC: 60,
+      fanPercent: 100,
+      autoLevel: true,
+      layers: 3,
+    });
+    const compiled = compileGcodeToCommandBuffer(gcode);
+    const engine = new FdmSimulationEngine(DEFAULT_MACHINE_CONFIG, DEFAULT_SLICER_PARAMS);
+    engine.loadProgram(compiled, DEFAULT_SLICER_PARAMS, DEFAULT_MACHINE_CONFIG, 0, 400);
+    engine.setPlayback(true, 100);
+
+    const seenStates = new Set<number>();
+    let totalBeads = 0;
+    let seenPrime = false;
+    let seenWall = false;
+
+    for (let frame = 0; frame < 600; frame++) {
+      const res = engine.stepFrame(0.016);
+      seenStates.add(engine.lifecycleState);
+      for (const b of res.newBeads) {
+        totalBeads += 1;
+        if (b.featureType === FeatureTypeCode.PRIME) seenPrime = true;
+        if (b.featureType === FeatureTypeCode.WALL_OUTER) seenWall = true;
+      }
+      if (engine.lifecycleState === SimLifecycleState.COMPLETED) break;
+    }
+
+    expect(seenStates.has(SimLifecycleState.HOMING)).toBe(true);
+    expect(seenStates.has(SimLifecycleState.LEVELING)).toBe(true);
+    expect(seenStates.has(SimLifecycleState.HEATING)).toBe(true);
+    expect(seenStates.has(SimLifecycleState.PRIMING)).toBe(true);
+    expect(seenStates.has(SimLifecycleState.PRINTING)).toBe(true);
+    expect(engine.bedMeshReady).toBe(true);
+    expect(seenPrime).toBe(true);
+    expect(seenWall).toBe(true);
+    expect(totalBeads).toBeGreaterThan(15);
+  });
+
+  it('triggers deterministic fault diagnostics when thresholds are violated', () => {
+    const gcode = buildCalibrationTestGcode({
+      nozzleTempC: 245,
+      bedTempC: 30, // far below ABS Tg = 105°C -> triggers warping
+      fanPercent: 100,
+      autoLevel: false,
+      layers: 6,
+    });
+    const badSlicer = {
+      ...DEFAULT_SLICER_PARAMS,
+      polymer: 'ABS' as const,
+      nozzleTempC: 245,
+      bedTempC: 30,
+      fanPercent: 100,
+      retractionDistanceMm: 0.2,
+      supportsEnabled: false,
+    };
+    const badMachine = {
+      ...DEFAULT_MACHINE_CONFIG,
+      zOffsetMm: 0.25, // high Z-offset -> triggers bed adhesion fault
+    };
+    const compiled = compileGcodeToCommandBuffer(gcode);
+    const engine = new FdmSimulationEngine(badMachine, badSlicer);
+    engine.loadProgram(compiled, badSlicer, badMachine, 0.25, 400);
+    engine.setPlayback(true, 100);
+
+    const faults = new Set<string>();
+    for (let f = 0; f < 500; f++) {
+      const res = engine.stepFrame(0.016);
+      for (const d of res.newDiagnostics) {
+        faults.add(d.faultType);
+      }
+    }
+
+    expect(faults.has('bed_adhesion')).toBe(true);
+    expect(faults.has('warping')).toBe(true);
+    expect(faults.has('overhang_sag')).toBe(true);
+  });
+
+  it('triggers stringing fault on dual-tower travel moves with insufficient retraction', () => {
+    const gcode = buildCalibrationTestGcode({
+      nozzleTempC: 230,
+      bedTempC: 60,
+      fanPercent: 100,
+      autoLevel: false,
+      retractionDistanceMm: 0.4,
+      retractionSpeedMmS: 20,
+      dualTower: true,
+      layers: 5,
+    });
+    const badSlicer = {
+      ...DEFAULT_SLICER_PARAMS,
+      polymer: 'PLA' as const,
+      nozzleTempC: 230,
+      retractionDistanceMm: 0.4,
+      retractionSpeedMmS: 20,
+    };
+    const compiled = compileGcodeToCommandBuffer(gcode);
+    const engine = new FdmSimulationEngine(DEFAULT_MACHINE_CONFIG, badSlicer);
+    engine.loadProgram(compiled, badSlicer, DEFAULT_MACHINE_CONFIG, 0, 400);
+    engine.setPlayback(true, 100);
+
+    const faults = new Set<string>();
+    for (let f = 0; f < 400; f++) {
+      const res = engine.stepFrame(0.016);
+      for (const d of res.newDiagnostics) faults.add(d.faultType);
+    }
+
+    expect(faults.has('stringing')).toBe(true);
+    expect(engine.stringingSeverity).toBeGreaterThanOrEqual(0.45);
+  });
+
+  it('parses multi-dialect OrcaSlicer/PrusaSlicer G-code with M83, G2/G3 arcs, bounds, and auto-center', () => {
+    const orcaGcode = [
+      '; generated by OrcaSlicer 2.1.0',
+      'G90',
+      'M83',
+      ';LAYER_CHANGE',
+      ';Z:0.2',
+      ';TYPE:Outer wall',
+      'G0 X250 Y250 Z0.2 F6000',
+      'G1 X260 Y250 E0.5 F1800',
+      'G2 X270 Y260 I0 J10 E0.8 F1800',
+      ';LAYER_CHANGE',
+      ';Z:0.4',
+      'G1 X250 Y260 Z0.4 E0.6 F1800',
+    ].join('\n');
+
+    const compiled = compileGcodeToCommandBuffer(orcaGcode);
+    expect(compiled.dialect).toBe('orca');
+    expect(compiled.totalLayers).toBeGreaterThanOrEqual(2);
+    expect(compiled.boundsMm).toBeDefined();
+    expect(compiled.boundsMm![3]).toBeGreaterThan(220);
+
+    const previewBeads = buildPreviewBeadsFromProgram(compiled);
+    expect(previewBeads.length).toBeGreaterThan(3);
+
+    const centered = autoCenterGcodeToBed(orcaGcode, compiled.boundsMm!, 220, 220);
+    const rec = compileGcodeToCommandBuffer(centered);
+    const cx = (rec.boundsMm![0] + rec.boundsMm![3]) * 0.5;
+    const cy = (rec.boundsMm![1] + rec.boundsMm![4]) * 0.5;
+    expect(Math.abs(cx - 110)).toBeLessThan(1.0);
+    expect(Math.abs(cy - 110)).toBeLessThan(1.0);
+  });
+
+  it('streams continuous ePos updates and live activeBead state synchronously during extrusion', () => {
+    const singleLongMove = [
+      'G90',
+      'M82',
+      'G92 E0',
+      ';LAYER:0',
+      ';TYPE:WALL-OUTER',
+      'G0 X100 Y100 Z0.2 F3000',
+      'G1 X160 Y100 Z0.2 E3.0 F600',
+    ].join('\n');
+
+    const compiled = compileGcodeToCommandBuffer(singleLongMove);
+    const engine = new FdmSimulationEngine(DEFAULT_MACHINE_CONFIG, DEFAULT_SLICER_PARAMS);
+    engine.loadProgram(compiled, DEFAULT_SLICER_PARAMS, DEFAULT_MACHINE_CONFIG, 0, 400);
+    engine.setPlayback(true, 1);
+
+    let sawActiveMidMove = false;
+    let partialE = 0;
+    for (let f = 0; f < 40; f++) {
+      engine.stepFrame(0.05);
+      const ab = engine.getActiveBeadState();
+      if (ab.active && engine.nozzleX > 102 && engine.nozzleX < 158) {
+        sawActiveMidMove = true;
+        partialE = engine.ePos;
+        break;
+      }
+    }
+
+    expect(sawActiveMidMove).toBe(true);
+    expect(partialE).toBeGreaterThan(0);
+    expect(partialE).toBeLessThan(3.0);
+  });
+
+  it('scrubs forward cleanly and truncates backward to Layer 1 with deterministic cursor & scrubEpoch', () => {
+    const gcode = buildCalibrationTestGcode({
+      nozzleTempC: 205,
+      bedTempC: 60,
+      fanPercent: 100,
+      autoLevel: false,
+      layers: 6,
+    });
+    const compiled = compileGcodeToCommandBuffer(gcode);
+    const engine = new FdmSimulationEngine(DEFAULT_MACHINE_CONFIG, DEFAULT_SLICER_PARAMS);
+    engine.loadProgram(compiled, DEFAULT_SLICER_PARAMS, DEFAULT_MACHINE_CONFIG, 0, 400);
+
+    // Scrub forward to Layer 5 -> segment cursor & ePos advance across all layers 0..4
+    const fwd = engine.scrubToLayer(5, 1);
+    expect(engine.scrubEpoch).toBe(1);
+    expect(engine.currentLayer).toBe(5);
+    expect(fwd.targetBeadCount).toBeGreaterThan(10);
+    const fwdSeg = engine.currentSegmentIdx;
+    const fwdE = engine.ePos;
+
+    // Scrub backward to Layer 1 -> truncates strictly without corrupting state
+    const back = engine.scrubToLayer(1, 2);
+    expect(engine.scrubEpoch).toBe(2);
+    expect(engine.currentLayer).toBe(1);
+    expect(engine.currentSegmentIdx).toBeLessThan(fwdSeg);
+    expect(engine.ePos).toBeLessThan(fwdE);
+    expect(back.targetBeadCount).toBeLessThan(fwd.targetBeadCount);
+
+    // Resuming playback advances cleanly from Layer 1 cursor
+    engine.setPlayback(true, 50);
+    for (let f = 0; f < 30; f++) {
+      engine.stepFrame(0.016);
+    }
+    expect(engine.currentSegmentIdx).toBeGreaterThan(0);
+  });
+});

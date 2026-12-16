@@ -1,0 +1,48 @@
+name: CI — License Audit, Build, Unit & E2E Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust toolchain & wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install wasm-bindgen-cli
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+
+      - name: Install npm workspace dependencies
+        run: npm ci
+
+      - name: Run strict permissive license audit (NO AGPL/GPL/JSZip)
+        run: npm run license:check
+
+      - name: Build Rust/WASM slicer crate
+        run: npm run build:wasm
+
+      - name: Run Rust unit tests
+        working-directory: crates/slicer-wasm
+        run: cargo test
+
+      - name: Typecheck and unit test all JS/TS workspaces
+        run: npm run typecheck && npm test
+
+      - name: Build production bundle & verify Cloudflare Pages limits (<25 MiB + COOP/COEP)
+        run: npm run build && npm run verify:cloudflare
+
+      - name: Install Playwright browsers & run E2E suite
+        run: npx playwright install --with-deps chromium firefox webkit && npm run test:e2e

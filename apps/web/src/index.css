@@ -1,0 +1,136 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --lab-backdrop-top: #f6f6f8;
+  --lab-backdrop-floor: #eaecef;
+  --lab-surface: #ffffff;
+  --lab-glass: rgba(255, 255, 255, 0.82);
+  --lab-recessed: #f3f4f6;
+  --lab-border: #e4e4e7;
+  --lab-ink: #111113;
+  --lab-slate: #52525b;
+  --lab-muted: #71717a;
+}
+
+html.dark {
+  color-scheme: dark;
+  --lab-backdrop-top: #111113;
+  --lab-backdrop-floor: #18181b;
+  --lab-surface: #18181b;
+  --lab-glass: rgba(24, 24, 27, 0.86);
+  --lab-recessed: #27272a;
+  --lab-border: #27272a;
+  --lab-ink: #f4f4f5;
+  --lab-slate: #a1a1aa;
+  --lab-muted: #71717a;
+}
+
+html.dark .bg-white,
+html.dark .bg-white\/85,
+html.dark .bg-white\/88,
+html.dark .bg-white\/90,
+html.dark .bg-white\/92,
+html.dark .bg-white\/95 {
+  background-color: rgba(24, 24, 27, 0.9) !important;
+}
+
+html.dark .bg-\[\#F3F4F6\],
+html.dark .bg-\[\#FAFAFA\] {
+  background-color: #27272a !important;
+}
+
+html.dark .border-\[\#E4E4E7\],
+html.dark .border-\[\#D4D4D8\] {
+  border-color: #3f3f46 !important;
+}
+
+html.dark .text-\[\#111113\],
+html.dark .text-\[\#27272A\] {
+  color: #f4f4f5 !important;
+}
+
+html.dark .text-\[\#52525B\],
+html.dark .text-\[\#71717A\] {
+  color: #a1a1aa !important;
+}
+
+html.dark .bg-\[\#111113\] {
+  background-color: #f4f4f5 !important;
+  color: #111113 !important;
+}
+
+html.dark .bg-\[\#111113\] .text-white,
+html.dark .bg-\[\#111113\] {
+  color: #111113 !important;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: linear-gradient(180deg, var(--lab-backdrop-top) 0%, var(--lab-backdrop-floor) 100%);
+  color: var(--lab-ink);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp light scrollbar styling */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d4d4d8;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #a1a1aa;
+}
+
+/* Compact light uPlot styling */
+.uplot .u-legend {
+  font-size: 10px;
+  color: #52525b;
+  padding-top: 4px;
+}
+
+html.dark .uplot .u-legend {
+  color: #a1a1aa;
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: #3f3f46;
+}
+
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: #52525b;
+}
+
+html.dark .hover\:bg-\[\#F3F4F6\]:hover,
+html.dark .hover\:bg-\[\#FAFAFA\]:hover {
+  background-color: #27272a !important;
+}
+
+html.dark .hover\:text-\[\#111113\]:hover {
+  color: #f4f4f5 !important;
+}
+
+html.dark select,
+html.dark input[type="text"],
+html.dark input[type="number"] {
+  background-color: #1f2229;
+  color: #f4f4f5;
+}

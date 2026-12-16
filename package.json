@@ -1,0 +1,32 @@
+{
+  "name": "3d-printing-virtual-lab",
+  "version": "0.1.0",
+  "private": true,
+  "description": "100% client-side, local-first FDM 3D Printing Virtual Lab at $0/month infrastructure cost",
+  "license": "MIT",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run build --workspace=@lab/protocol && npm run dev --workspace=@lab/web",
+    "preview": "npm run preview --workspace=@lab/web",
+    "build": "npm run build --workspace=@lab/protocol && npm run build --workspace=@lab/web",
+    "build:protocol": "npm run build --workspace=@lab/protocol",
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "build:kb": "npm run build:kb --workspace=@lab/kb-pipeline",
+    "typecheck": "npm run typecheck --workspace=@lab/protocol && npm run typecheck --workspace=@lab/web && npm run typecheck --workspace=@lab/tests-e2e",
+    "test": "npm run test --workspace=@lab/protocol && npm run test --workspace=@lab/web && npm run test --workspace=@lab/kb-pipeline",
+    "test:e2e": "npm run test:e2e --workspace=@lab/tests-e2e",
+    "license:check": "node scripts/check-licenses.mjs",
+    "verify:cloudflare": "node scripts/verify-bundle-limits.mjs",
+    "eval:guardrails": "node packages/kb-pipeline/scripts/eval_guardrails.mjs",
+    "deploy:cloudflare": "npx wrangler pages deploy apps/web/dist --project-name 3d-printing-virtual-lab"
+  },
+  "devDependencies": {
+    "docx": "^9.17.0",
+    "license-checker-rseidelsohn": "^5.0.1",
+    "typescript": "^5.8.2",
+    "vitest": "^5.1.2"
+  }
+}

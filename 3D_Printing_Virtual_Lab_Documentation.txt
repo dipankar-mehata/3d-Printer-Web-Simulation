@@ -1,0 +1,399 @@
+================================================================================
+ARCHITECTURAL BLUEPRINT & TECHNICAL DOCUMENTATION
+ZERO-COST, OPEN-SOURCE 3D PRINTING VIRTUAL LAB
+================================================================================
+
+1. SYSTEM ARCHITECTURE & TECHNICAL DOCUMENTATION
+--------------------------------------------------------------------------------
+
+1.1 High-Level Architecture & Data Flow
+
+To guarantee $0/month recurring compute costs at arbitrary user scale, the
+platform uses a 100% client-side, local-first compute architecture. Static
+assets (UI bundle, 3D assets, WASM binaries, pre-computed knowledge base index)
+are served from an edge CDN, while large model weights are fetched directly
+from CORS-enabled public model hubs and cached locally in the user's browser
+via the Origin Private File System (OPFS) and Cache API.
+
++-----------------------------------------------------------------------------+
+|                    EDGE STATIC CDN (Cloudflare Pages)                       |
+| - React/TS UI Bundle (<25 MiB/file) - Slicer & Geometry WASM                |
+| - Pre-embedded KB Index (Orama)     - Compressed Printer Rig (.glb)         |
+| - COOP/COEP Headers (crossOriginIsolated = true)                            |
++--------------------------------------+--------------------------------------+
+                                       | HTTPS (Static Asset Fetch)
+                                       v
++-----------------------------------------------------------------------------+
+|                      USER BROWSER (Zero Server Compute)                     |
+|                                                                             |
+|  +-----------------------------------------------------------------------+  |
+|  | MAIN UI THREAD (React 19 + Zustand + Three.js WebGPURenderer/WebGL2)  |  |
+|  | - Workspace UI, Parameter Controls, Guided Labs, Diagnostics, Export  |  |
+|  | - 3D Scene Graph: Rigged Printer + Chunked Extrusion Pools + Trees    |  |
+|  | - uPlot 60Hz Thermal/Flow Charts                                      |  |
+|  +-------+-------------------------------+---------------------------+---+  |
+|          | Transferable / SAB            | MessagePort / TypedArrays |      |
+|          v                               v                           v      |
+|  +--------------------+   +---------------------------+   +--------------+  |
+|  | SLICER WORKER      |   | SIMULATION WORKER         |   | AI WORKER    |  |
+|  | (WASM)             |   | (TS/WASM)                 |   |              |  |
+|  | - Manifold3D       |   | - G-Code Lexer & Planner  |   | 1. Guardrail |  |
+|  | - Overhang & BVH   |   | - Trapezoidal Lookahead   |   |    Gate      |  |
+|  | - Z-Plane Slicing  |   | - Fixed-Step Kinematics   |   | 2. Hybrid    |  |
+|  | - Clipper2 Infill  |   | - Lumped Thermal/Fan ODE  |   |    Orama RAG |  |
+|  | - Rahm/Vanek Tree  |   | - Defect/Failure Physics  |   | 3. Telemetry |  |
+|  | - G-Code Emitter   |   |   (Warp, String, Sag)     |   | 4. WebLLM /  |  |
+|  +--------------------+   +---------------------------+   |    wllama    |  |
+|                                                           +------+-------+  |
+|  +---------------------------------------------------------------+-------+  |
+|  | BROWSER PERSISTENCE (IndexedDB + OPFS + Cache API)                    |  |
+|  | - Session Snapshots, User STL/3MF Cache, Cached Quantized LLM Shards  |  |
+|  +-----------------------------------------------------------------------+  |
++-----------------------------------------------------------------------------+
+                                       ^
+                                       | One-Time CORS Range Fetch
++--------------------------------------+--------------------------------------+
+|                PUBLIC MODEL WEIGHTS CDN (Hugging Face Hub)                  |
+| - Qwen2.5-1.5B-Instruct (MLC 4-bit) / SmolLM2-360M (GGUF) / bge-small-en    |
++-----------------------------------------------------------------------------+
+
+Core Inter-Module Data Flow:
+1. Model Ingestion & Slicing (UI <-> Slicer Worker)
+   - User loads STL/OBJ/3MF in the UI (STLLoader, OBJLoader, 3MFLoader with
+     fflate). Raw vertex/index Float32Array/Uint32Array buffers are transferred
+     zero-copy (Transferable) to the Slicer Worker.
+   - As the user translates, rotates, or scales the part, three-mesh-bvh +
+     vertex normal dot products (n . (0,0,-1) > cos(theta_crit)) run on-the-fly
+     for real-time overhang highlighting.
+   - On slice trigger, the Slicer Worker runs manifold-3d validation, slices
+     contours across Z layers, generates organic tree supports top-down,
+     executes Clipper2 wall/infill/adhesion offsetting, and streams progressive
+     batches (e.g., every 10 layers: tree branch segments + toolpath vertices +
+     G-code byte chunks) back to the UI for live animated tree/layer preview
+     and into the Simulation Worker.
+
+2. Kinematics & Extrusion (G-Code Parser <-> Simulation Worker <-> 3D Renderer)
+   - The Simulation Worker compiles the G-code stream into a compact binary
+     command ring buffer (Uint8Array opcodes + Float32Array payloads: X, Y, Z,
+     E, F, Temp, Fan, FeatureType, LayerIdx).
+   - A fixed-timestep accumulator (dt = 1/120 s scaled by user speed multiplier
+     1x-100x) advances printhead coordinates, extruder stepper position,
+     thermal ODE states, and failure state flags.
+   - Rather than flooding React state at 60+ Hz, the Simulation Worker writes
+     current kinematic pose + telemetry + newly deposited bead segments into a
+     SharedArrayBuffer (or coalesced Transferable frame batches when
+     cross-origin isolation is unavailable). The Three.js requestAnimationFrame
+     loop reads directly from this buffer to update printer rig bones, nozzle
+     position, shader uniforms, and BufferGeometry.drawRange.
+
+3. Context-Aware Guardrailed Chatbot (UI <-> Zustand Telemetry <-> AI Worker)
+   - User submits a question; the UI attaches a read-only sanitized telemetry
+     snapshot (activeFaults, nozzleTemp, bedTemp, zOffset, bedLevelingDone,
+     supportsEnabled, overhangRatio, currentLabStep).
+   - The AI Worker computes a query embedding (bge-small-en-v1.5 via
+     Transformers.js), checks domain similarity & prompt-injection rules before
+     invoking the LLM, runs hybrid BM25 + vector search against the pre-built
+     Orama index, and generates a citation-verified response (or deterministic
+     refusal).
+
+
+1.2 Recommended 100% Free, Open-Source Stack & License Audit
+
+CRITICAL COPYLEFT LICENSE TRAP (AGPLv3 vs. Permissive Stack):
+Popular desktop slicers (CuraEngine, PrusaSlicer, OrcaSlicer) are licensed
+under AGPLv3. Compiling CuraEngine to WebAssembly and bundling it into your web
+application triggers AGPLv3's strong copyleft requirements across the combined
+web application—requiring you to distribute the entire frontend/application
+source under AGPLv3 as well.
+To keep the entire platform permissive (MIT / Apache-2.0 / BSL-1.0) with zero
+copyleft obligations, this architecture uses permissive WASM geometry
+primitives (manifold-3d + Clipper2) paired with a clean-room MIT/Apache-2.0
+Rust/C++ slicer and tree-support engine.
+
+Recommended Stack:
+- UI Framework: React 19 + TypeScript + Vite (MIT)
+- Styling & UI Kit: Tailwind CSS + Radix UI Primitives (MIT)
+- State Management: Zustand (MIT) - transient subscriptions outside React
+- Telemetry Charts: uPlot (MIT) - Canvas-2D time-series charting (~45 KB)
+- 3D Engine: Three.js WebGPURenderer + WebGL2 fallback (MIT)
+- 3D Loaders & Spatial: STLLoader, OBJLoader, 3MFLoader, fflate, three-mesh-bvh (MIT)
+- 3D Mesh Repair: manifold-3d WASM (Apache-2.0)
+- 2D Polygon Clipping: Clipper2 C++/WASM or Rust clipper2 (BSL-1.0)
+- Slicer Scaffold: Custom Rust wasm-bindgen Slicer or Kiri:Moto (MIT)
+- In-Browser Embeddings: @huggingface/transformers + BAAI/bge-small-en-v1.5 (Apache-2.0 / MIT)
+- Hybrid Vector Search: Orama (Apache-2.0) or Voy (MIT/Apache-2.0)
+- In-Browser LLM (Tier 1): @mlc-ai/web-llm + Qwen2.5-1.5B-Instruct 4-bit (Apache-2.0)
+- CPU Fallback LLM (Tier 2): wllama + Qwen2.5-0.5B-Instruct / SmolLM2-360M (MIT / Apache-2.0)
+- Static Hosting & Assets: Cloudflare Pages (Free Tier, <25 MiB/file) + Hugging Face Hub (Weights)
+
+(Note on JSZip: dual-licensed MIT OR GPLv3—explicitly use fflate [MIT] instead
+to keep dependency audits unambiguous.)
+
+
+1.3 Proposed Project Structure & Documentation Plan
+
+3d-printing-virtual-lab/
+├── apps/
+│   └── web/                              # React + Vite + Tailwind frontend
+│       ├── public/
+│       │   ├── _headers                  # Cloudflare Pages COOP/COEP + cache rules
+│       │   ├── assets/
+│       │   │   ├── printer/              # Rigged printer .glb (Meshopt/Draco)
+│       │   │   └── sample-models/        # Benchmark STLs (overhang, benchy, cube)
+│       │   └── kb/
+│       │       ├── kb-index.orama.json   # Pre-embedded hybrid search index
+│       │       └── kb-centroids.json     # Precomputed domain centroids
+│       └── src/
+│           ├── app/                      # Shell layout, split panes, theme tokens
+│           ├── store/                    # Zustand slices (printer, slicer, lab, chat)
+│           ├── viewport/                 # Three.js WebGPURenderer, presets, shaders
+│           │   ├── PrinterRig.ts         # Bone/axis binding, BLTouch, fan, LEDs
+│           │   ├── ExtrusionPool.ts      # Chunked BufferGeometry + drawRange
+│           │   ├── SupportTreeMesh.ts    # Progressive organic branch builder
+│           │   └── DefectShaders.ts      # Warping curl, sagging droop, overhang
+│           ├── workers/
+│           │   ├── slicer.worker.ts      # Bridges TS <-> slicer-wasm
+│           │   ├── sim.worker.ts         # G-code parser, kinematics, thermal ODE
+│           │   └── ai.worker.ts          # Guardrail gate, Orama, WebLLM/wllama
+│           ├── diagnostics/              # Guided lab evaluator & failure analyzer
+│           └── components/               # Parameter drawer, uPlot, chatbot drawer
+├── crates/
+│   └── slicer-wasm/                      # Rust + C++ compiled via wasm-pack
+│       ├── src/
+│       │   ├── mesh_repair.rs            # Manifold validation, bed-drop align
+│       │   ├── contour_slicer.rs         # Z-plane intersection + loop chaining
+│       │   ├── tree_support.rs           # Overhang cluster, Vanek/Rahm growth
+│       │   ├── toolpath_planner.rs       # Perimeters, Clipper2, gyroid/grid
+│       │   └── gcode_emitter.rs          # Marlin/Klipper G-code + ;TYPE: tags
+│       └── Cargo.toml
+├── packages/
+│   ├── protocol/                         # Shared TS interfaces & ring buffer layout
+│   ├── kb-pipeline/                      # Offline curation, chunking, eval harness
+│   │   ├── corpus/                       # Markdown manuals, G-code, datasheets
+│   │   ├── scripts/build_index.mjs       # Generates kb-index.orama.json
+│   │   └── eval/guardrail_benchmark.json # 150+ in-domain & adversarial cases
+│   └── tests-e2e/                        # Playwright WebGL/WebGPU + E2E tests
+└── docs/
+    ├── README.md                         # Quickstart, local COOP/COEP dev setup
+    ├── ARCHITECTURE.md                   # System diagrams, memory budgets
+    ├── adr/                              # ADR-001 through ADR-004
+    ├── specs/                            # Worker RPC, G-code dialect, KB schema
+    └── USER_LAB_MANUAL.md                # Guided student curriculum (6 labs)
+
+
+================================================================================
+2. PREREQUISITES & LEARNING ROADMAP (WHAT NEEDS TO BE LEARNED)
+================================================================================
+
+1. Modern Web & Concurrency:
+   - TypeScript strict mode, React 19, Zustand transient stores, Web Workers,
+     Transferable objects, SharedArrayBuffer, Atomics, OPFS & Cache API.
+   - Why needed: Prevents 60 fps 3D stalls during heavy slicing/LLM token
+     generation; enables zero-copy data exchange and persistent weight caching.
+
+2. 3D Graphics & GPU Shaders:
+   - Three.js WebGPURenderer & WebGL2 internals, TSL / GLSL shaders,
+     InstancedMesh / dynamic BufferGeometry.drawRange, clipping planes,
+     three-mesh-bvh, Blender glTF armature rigging & Meshopt compression.
+   - Why needed: Renders 100k-1M+ extruded filament segments smoothly, renders
+     interactive layer cross-sections, animates physical leadscrews/gantries,
+     and visualizes warping/sagging defects directly on the GPU.
+
+3. Computational Geometry & Slicing:
+   - Half-edge / manifold triangle mesh topology (manifold-3d), ray-plane
+     intersection & segment-to-polygon chaining, polygon winding & even-odd
+     boolean rules (Clipper2), 2D signed distance fields (SDFs), Poisson
+     sampling, Vanek Clever Support & Rahm tree-support merging.
+   - Why needed: Powers real-time browser overhang detection, watertight
+     slicing, wall/infill path generation, and organic tree supports.
+
+4. FDM Physics & G-Code Dialects:
+   - Marlin/Klipper command semantics (G0/G1, G28, G29, G90/G91, M82/M83,
+     M104/M109, M140/M190, M106), trapezoidal velocity/acceleration lookahead,
+     volumetric flow limits (Q = w * h * v), lumped thermal RC cooling/heating
+     ODEs, polymer glass-transition (Tg) warping & oozing physics.
+   - Why needed: Ensures accurate homing, bilinear bed-mesh compensation,
+     realistic print time estimates, and physically authentic failure modes.
+
+5. WebAssembly & Systems Tooling:
+   - Rust (wasm-bindgen, wasm-pack) or C++ (Emscripten), WASM SIMD (simd128),
+     Web Worker pthread configuration, linear memory budgeting (<2 GB heap).
+   - Why needed: Executes millions of geometric clipping and spatial
+     tree-collision operations at near-native speed inside a browser tab.
+
+6. Client-Side RAG & AI Guardrails:
+   - ONNX quantization (Transformers.js), WebGPU tensor execution (WebLLM),
+     llama.cpp WASM (wllama), hybrid BM25 + cosine retrieval (Orama), cosine
+     threshold calibration, prompt-injection defense, constrained JSON output.
+   - Why needed: Enables zero-cost, privacy-preserving AI tutoring strictly
+     anchored to lab manuals and live simulator telemetry.
+
+7. Zero-Cost Edge DevOps:
+   - Cloudflare Pages _headers, Cross-Origin Isolation (COOP: same-origin +
+     COEP: credentialless), CORS preflight & byte-range requests across Hugging
+     Face CDN, Lighthouse/WebGL automated CI testing.
+   - Why needed: Unlocks multi-threaded WASM (SharedArrayBuffer) while
+     fetching external AI weights seamlessly under a $0/month ceiling.
+
+
+================================================================================
+3. DETAILED ENGINEERING BREAKDOWN (WHAT NEEDS TO BE DONE)
+================================================================================
+
+3.1 Custom Web UI & Experiment Workspace
+- 4-Zone Engineering Workspace Layout:
+  * Top Command Bar: Lab Scenario selector, Model Uploader (.stl, .obj, .3mf),
+    Session Reset, and Export Menu (.gcode, .3mf, .json diagnostic report).
+  * Left Collapsible Slicer & Machine Drawer: Transform controls, Lay Flat on
+    Face, Overhang Threshold slider, Slicer parameters (layer height, walls,
+    infill density/pattern, speed, temps, retraction, cooling, skirt/brim/raft,
+    organic tree supports), Manual 4-corner leveling UI, Auto Bed Leveling
+    (G29) toggle, Z-Offset microstepping (+/- 0.01 mm).
+  * Center Interactive 3D Viewport: Camera Preset Pills (Isometric, Nozzle
+    Macro Close-Up, Top-Down, Layer-Slice Cross-Section), Toolpath Visibility
+    Filters, Playback Scrubber Bar (Play/Pause/Abort, 1x-100x multiplier,
+    Layer X/Y, ETA, filament mass/length).
+  * Right Telemetry, Diagnostics & Slide-Over Chatbot Drawer: uPlot rolling
+    graphs (Nozzle/Bed Target vs Actual, Fan RPM, Volumetric Flow), Active
+    Print Diagnostics Feed, and Slide-over AI Lab Assistant Drawer with live
+    context pills and clickable citations.
+
+3.2 3D Printer Asset Creation, Rigging & Full-Lifecycle Kinematics
+- 3D Asset Modeling & Rigging (Blender -> .glb): Separate hierarchical
+  sub-meshes (FrameStatic, BedCarriage_Y, Gantry_Z, ExtruderCarriage_X,
+  SpoolHolder) exported as Meshopt-compressed .glb (<3 MB).
+- Pre-Print Routine: G28 homing with endstop LED flashes and 2-stage bounce;
+  manual 4-corner screw leveling or G29 5x5 bed mesh probing with heatmap
+  overlay and bilinear Z-compensation; lumped-capacitance thermal ramp-up;
+  filament load and 2-pass prime line extrusion.
+- Active Printing & Extrusion Rendering: Trapezoidal motion planner; chunked
+  BufferGeometry slabs (16,384 swept bead segments per chunk) updated via
+  drawRange increments; dashed cyan G0 travel moves; fan RPM & airflow cues.
+- Post-Print & Failure Simulation: Cooldown curve + part removal animation;
+  deterministic failure triggers for (1) Poor Bed Adhesion / Spaghetti,
+  (2) Corner Warping / Curling, (3) Stringing / Oozing, and (4) Overhang
+  Sagging, all paired with real-time diagnostic alerts.
+
+3.3 Built-In Slicer Engine & Real-Time Organic Tree Supports (WASM)
+- Watertight Prep & Overhang Analysis: manifold-3d repair + real-time GPU
+  overhang mask.
+- Slicing & Offsetting: O(N + K) edge-bucket Z-plane slicing, contour chaining,
+  Clipper2 inward offsetting for walls/infill (Grid, Gyroid, Cubic, Lines),
+  and skirt/brim/raft generation.
+- Real-Time Organic Tree Support Generator (Vanek + Rahm):
+  * Isolate unsupported overhang islands per layer.
+  * Poisson-disk tip sampling on overhang islands.
+  * Top-down branch growth within <=45 deg lean angle, querying 2D layer SDF
+    for model collision avoidance, merging nearby branches at area-weighted
+    midpoints, and flaring base brims at z = 0.
+  * Stream progressive branch/toolpath batches every ~10 layers to animate
+    tree growth in real time.
+- G-Code Emission & Import: Marlin-dialect G-code with ;LAYER: and ;TYPE: tags.
+
+3.4 Curated Knowledge Base, Hybrid RAG & Strict Guardrails
+- Curated Domain Corpus (~400-800 chunks) covering lab exercises, calibration,
+  slicing theory, tree supports, G-code reference, polymer datasheets, and
+  troubleshooting/safety.
+- 4-Layer Strict Guardrail Pipeline:
+  1. Pre-LLM Intent, Injection & Domain Gate: Regex prompt-injection filter +
+     bge-small-en-v1.5 embedding cosine threshold (T_domain >= 0.38) + Orama
+     BM25 check. Off-topic queries receive an immediate deterministic refusal.
+  2. Read-Only Live Telemetry Grounding: Inject sanitized <lab_telemetry>
+     snapshot (stripping arbitrary user filenames).
+  3. Constrained System Prompt & Structured Output: Temperature 0.1, strict
+     context-only rules, WebLLM JSON schema output.
+  4. Post-Generation Verification: Verify cited chunk_ids exist in retrieved
+     top-k results; fall back to deterministic refusal or extractive card on
+     mismatch.
+
+3.5 Performance, Accessibility & Zero-Cost Hardware Fallbacks
+- Graphics: WebGPURenderer with automatic WebGL2 fallback and adaptive bead
+  LOD (8-gon -> 4-gon).
+- AI Assistant: Tier 1 WebLLM (Qwen2.5-1.5B-Instruct) -> Tier 2 wllama CPU
+  (Qwen2.5-0.5B-Instruct / SmolLM2-360M) -> Tier 3 zero-download Extractive
+  Hybrid RAG + Telemetry Rule Advisor.
+- Caching: OPFS/Cache API with SHA-256 verification and user storage controls.
+
+
+================================================================================
+4. COMPLETE STAGE-BY-STAGE BUILD ROADMAP (FROM SCRATCH TO LAUNCH)
+================================================================================
+
+PHASE 0: Architecture, Licensing Audit & Tooling Foundation
+- Goals: Monorepo, CI/CD, strict Worker contracts, COOP/COEP headers.
+- Tasks: Init Vite + React 19 + TS + Tailwind + Zustand + slicer-wasm; setup
+  license-checker CI; configure Cloudflare Pages _headers (COOP: same-origin,
+  COEP: credentialless); write ADR-001..004.
+- Challenge & Solution: COEP require-corp blocks Hugging Face weights; use
+  COEP: credentialless + Transferable fallback.
+- Definition of Done: Preview deploys on Cloudflare Pages, crossOriginIsolated
+  === true, 0 copyleft violations.
+
+PHASE 1: Custom Web UI & Rigged 3D Printer Digital Twin (MVP)
+- Goals: 4-zone UI, articulated 3D printer, camera presets, model transforms.
+- Tasks: Model/rig printer in Blender -> Meshopt .glb; implement Three.js
+  WebGPURenderer + WebGL2 fallback; add STL/OBJ/3MF loaders, transform gizmos,
+  Lay Flat, and overhang shader; build parameter drawer & HUD.
+- Challenge & Solution: Large STLs freeze UI; use three-mesh-bvh + GPU shader.
+- Definition of Done: Upload models, see live overhang highlights, jog axes,
+  switch cameras at 60 fps.
+
+PHASE 2: G-Code Engine, Deterministic Kinematics & Pre-Print Lifecycle
+- Goals: Off-thread G-code parser, motion planner, thermal ODE, pre-print.
+- Tasks: Build sim.worker.ts lexer & trapezoidal lookahead; fixed-timestep
+  accumulator (1x-100x); lumped thermal ODE + uPlot charts; manual 4-corner
+  leveling, G29 5x5 mesh probe heatmap, and prime line extrusion.
+- Challenge & Solution: 100x speed floods React; sub-step in Worker and emit
+  coalesced frames via SharedArrayBuffer / Zustand transient reads.
+- Definition of Done: Raw .gcode executes homing, leveling, heating, prime
+  line, and synchronized motion up to 100x at >=55 fps.
+
+PHASE 3: Real-Time Filament Deposition & Physics-Driven Failure Simulation
+- Goals: Chunked bead rendering, cooldown, and 4 deterministic defect modes.
+- Tasks: Build ExtrusionPool.ts (16,384 beads/chunk + drawRange); cooldown &
+  part removal animation; implement Bed Detachment/Spaghetti, Corner Warping,
+  Stringing, and Overhang Sagging; build Print Diagnostics Engine.
+- Challenge & Solution: 100k+ meshes crash WebGL; pack into <15 static
+  BufferGeometry slabs updated in-place.
+- Definition of Done: 50,000+ segment prints render smoothly with layer
+  scrubbing, and bad settings reproduce all 4 defects with diagnostics.
+
+PHASE 4: In-Browser WASM Slicer & Real-Time Organic Tree Support Generator
+- Goals: Full in-browser slicing and real-time branching tree supports.
+- Tasks: Compile manifold-3d + Clipper2 + Rust contour/infill slicer;
+  implement Vanek/Rahm organic tree support generator; stream progressive
+  tree/layer batches every ~10 layers; pipe G-code to sim.worker.ts.
+- Challenge & Solution: Branch collision checks stall WASM; precompute 2D
+  clearance SDFs for O(1) lookups and stream batches progressively.
+- Definition of Done: Arbitrary overhanging STLs slice in-browser, display
+  growing tree supports in real time, and print immediately in simulator.
+
+PHASE 5: Curated Knowledge Base, Hybrid RAG & Guardrailed Chatbot
+- Goals: Domain-restricted, telemetry-aware AI assistant running client-side.
+- Tasks: Author ~500 KB chunks; build offline Orama index + centroids;
+  implement 4-layer guardrail pipeline + 3-tier inference ladder in ai.worker;
+  build Chatbot Drawer with context pills and clickable citations.
+- Challenge & Solution: Small SLMs hallucinate or drift; enforce pre-LLM
+  cosine gate (<0.38), temp 0.1, and post-gen chunk_id verification.
+- Definition of Done: Accurate telemetry-grounded answers with citations,
+  >=98% block rate on 150-prompt red-team suite, seamless CPU/Extractive fallback.
+
+PHASE 6: Guided Lab Exercises, Optimization & Low-End Device Tuning
+- Goals: 6 interactive engineering labs, OPFS caching, adaptive GPU LOD.
+- Tasks: Build Guided Lab Engine (6 labs); OPFS/Cache API manager with SHA-256
+  and clear-cache UI; adaptive bead LOD (8-gon -> 4-gon); JSON/G-code export.
+- Challenge & Solution: Mobile/Safari RAM pressure; cap WASM heap, lazy-load
+  WebLLM only on opt-in, keep baseline footprint <250 MB.
+- Definition of Done: All 6 labs validate deterministically, baseline RAM
+  <250 MB, >=30 fps on mid-range/integrated GPUs.
+
+PHASE 7: Red-Teaming, Cross-Browser QA & Zero-Cost Large-Scale Launch
+- Goals: Cross-browser verification, security QA, $0/month production launch.
+- Tasks: Playwright E2E across Chromium/Firefox/Safari; calibrate T_domain on
+  150+ red-team queries; host weights on Hugging Face Hub; deploy static build
+  to Cloudflare Pages (<25 MiB/file) with immutable asset caching.
+- Challenge & Solution: Classroom traffic spikes; Cloudflare Pages Free
+  provides unlimited static bandwidth and Hugging Face Hub + OPFS absorbs
+  weight downloads, yielding $0/month recurring cost.
+- Definition of Done: CI passes (unit, E2E, license, guardrail eval),
+  cross-browser smoke tests pass, and recurring infrastructure cost is $0/mo.
