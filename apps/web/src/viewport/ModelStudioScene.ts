@@ -450,6 +450,7 @@ export class ModelStudioScene {
     } else {
       this.handlePartTransformUpdated();
     }
+    this.frameCameraOnModel();
 
     return {
       triangleCount: parsed.triangleCount,
@@ -517,6 +518,27 @@ export class ModelStudioScene {
     this.handlePartTransformUpdated();
   }
 
+  public frameCameraOnModel(): void {
+    const targetObj = this.customCreatorActive ? this.customObjectsGroup : this.partMesh;
+    if (!targetObj) return;
+    targetObj.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(targetObj);
+    if (box.isEmpty()) return;
+    const center = new THREE.Vector3();
+    const size = new THREE.Vector3();
+    box.getCenter(center);
+    box.getSize(size);
+    const maxDim = Math.max(24, size.x, size.y, size.z);
+    const dist = Math.max(85, Math.min(340, maxDim * 2.55));
+    this.orbit.target.set(center.x, Math.max(8, center.y), center.z);
+    this.camera.position.set(
+      center.x + dist * 0.68,
+      Math.max(28, center.y + dist * 0.56),
+      center.z + dist * 0.78,
+    );
+    this.orbit.update();
+  }
+
   public layFlatOnBed(): void {
     if (!this.partMesh) return;
     const flatQ = computeLayFlatQuaternion(this.partMesh.geometry, this.partMesh.quaternion);
@@ -563,6 +585,7 @@ export class ModelStudioScene {
     this.extrusionPool.clear();
     this.supportExtrusionPool.clear();
     this.supportTreeMesh.clear();
+    this.syncPreviewVisibility();
   }
 
   public appendTreeSupportSegments(packed: Float32Array): void {
@@ -768,11 +791,13 @@ export class ModelStudioScene {
   }
 
   private syncPreviewVisibility(): void {
-    const showCreatorProxies = this.customCreatorActive && !this.showSlicedPreview;
+    const hasTimeline = this.activeTimeline !== null;
+    const slicePreviewReady = this.showSlicedPreview && hasTimeline;
+    const showCreatorProxies = this.customCreatorActive && !slicePreviewReady;
     this.customObjectsGroup.visible = showCreatorProxies;
-    this.extrusionPool.root.visible = this.showSlicedPreview;
-    this.supportExtrusionPool.root.visible = this.showSlicedPreview && this.supportsEnabled;
-    this.supportTreeMesh.setVisible(this.supportsEnabled && !this.showSlicedPreview);
+    this.extrusionPool.root.visible = slicePreviewReady;
+    this.supportExtrusionPool.root.visible = slicePreviewReady && this.supportsEnabled;
+    this.supportTreeMesh.setVisible(this.supportsEnabled && !slicePreviewReady);
     this.extrusionPool.setVisibility({
       perimeters: true,
       infill: true,
@@ -786,19 +811,19 @@ export class ModelStudioScene {
       travel: false,
     });
     if (this.partMesh) {
-      this.partMesh.visible = !showCreatorProxies && !this.showSlicedPreview;
+      this.partMesh.visible = !showCreatorProxies && !slicePreviewReady;
       this.overhangMaterial.material.transparent = false;
       this.overhangMaterial.material.opacity = 1.0;
       this.overhangMaterial.material.depthWrite = true;
     }
     this.overhangMaterial.setOverhangHighlight(
-      this.overhangHighlight && !this.showSlicedPreview && !showCreatorProxies,
+      this.overhangHighlight && !slicePreviewReady && !showCreatorProxies,
     );
     const hasAttachedTarget = showCreatorProxies
       ? Boolean(this.selectedCustomObjectId && this.transformControls.object)
       : Boolean(this.partMesh);
-    this.transformControls.getHelper().visible = !this.showSlicedPreview && hasAttachedTarget;
-    this.transformControls.enabled = !this.showSlicedPreview && hasAttachedTarget;
+    this.transformControls.getHelper().visible = !slicePreviewReady && hasAttachedTarget;
+    this.transformControls.enabled = !slicePreviewReady && hasAttachedTarget;
   }
 
   public dispose(): void {

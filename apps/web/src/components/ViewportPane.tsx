@@ -16,8 +16,10 @@ import {
   RotateCcw,
   Sparkles,
   Square,
+  Sun,
   UploadCloud,
   Wrench,
+  Zap,
 } from 'lucide-react';
 import {
   type BeadSegment,
@@ -26,7 +28,10 @@ import {
   type FeatureTypeValue,
   LIFECYCLE_LABELS,
   POLYMER_PROFILES,
+  PRINTER_PROCESS_LABELS,
   SimLifecycleState,
+  SLA_MATERIALS,
+  SLS_MATERIALS,
 } from '@lab/protocol';
 import {
   getLiveSliceSignature,
@@ -35,7 +40,9 @@ import {
   useLabStore,
 } from '../store/useLabStore';
 import { parseModelArrayBufferAsync } from '../viewport/ModelLoaders';
+import type { PrinterPartMetadata } from '../viewport/PrinterRig';
 import { ViewportScene } from '../viewport/ViewportScene';
+import { PartInspectorTooltip } from './PartInspectorTooltip';
 import {
   getStudioScene,
   registerModelForwarders,
@@ -78,6 +85,11 @@ export const ViewportPane = memo(function ViewportPane() {
   const [dragActive, setDragActive] = useState(false);
   const [machineTab, setMachineTab] = useState<MachineDockTab>('none');
   const [paperSuccessVisible, setPaperSuccessVisible] = useState(false);
+  const [partInspectorInfo, setPartInspectorInfo] = useState<{
+    meta: PrinterPartMetadata;
+    clientX: number;
+    clientY: number;
+  } | null>(null);
 
   const model = useLabStore((s) => s.model);
   const transform = useLabStore((s) => s.transform);
@@ -90,6 +102,10 @@ export const ViewportPane = memo(function ViewportPane() {
   const isCustomGcode = useLabStore((s) => s.isCustomGcode);
   const postPrintStage = useLabStore((s) => s.postPrintStage);
   const hasPrintableSupports = useLabStore((s) => s.hasPrintableSupports);
+  const slsPowderCleared = useLabStore((s) => s.slsPowderCleared);
+  const slaIpaWashed = useLabStore((s) => s.slaIpaWashed);
+  const slaUvCured = useLabStore((s) => s.slaUvCured);
+  const setPostProcessFlag = useLabStore((s) => s.setPostProcessFlag);
   const themeMode = useLabStore((s) => s.themeMode);
   const viewportLayout = useLabStore((s) => s.viewportLayout);
   const paperTestSuccessAt = useLabStore((s) => s.paperTestSuccessAt);
@@ -100,6 +116,9 @@ export const ViewportPane = memo(function ViewportPane() {
   const creatorAssemblyVersion = useLabStore((s) => s.creatorAssemblyVersion);
   const modelSourceMode = useLabStore((s) => s.modelSourceMode);
 
+  const printerProcess = useLabStore((s) => s.printerProcess);
+  const slsConfig = useLabStore((s) => s.slsConfig);
+  const slaConfig = useLabStore((s) => s.slaConfig);
   const slicer = useLabStore((s) => s.slicer);
   const machine = useLabStore((s) => s.machine);
   const fps = useLabStore((s) => s.fps);
@@ -127,6 +146,8 @@ export const ViewportPane = memo(function ViewportPane() {
   const setMachineConfig = useLabStore((s) => s.setMachineConfig);
   const setBedCornerOffset = useLabStore((s) => s.setBedCornerOffset);
   const stepZOffset = useLabStore((s) => s.stepZOffset);
+  const setSlsConfig = useLabStore((s) => s.setSlsConfig);
+  const setSlaConfig = useLabStore((s) => s.setSlaConfig);
   const setFilamentLoaded = useLabStore((s) => s.setFilamentLoaded);
   const triggerPaperTestSuccess = useLabStore((s) => s.triggerPaperTestSuccess);
   const viewportActions = useLabStore((s) => s.viewportActions);
@@ -386,6 +407,9 @@ export const ViewportPane = memo(function ViewportPane() {
           }
         }
       },
+      onPartInspectorChange: (info) => {
+        setPartInspectorInfo(info);
+      },
     });
     sceneRef.current = vp;
 
@@ -640,11 +664,10 @@ export const ViewportPane = memo(function ViewportPane() {
       runCalibration: (mode) => {
         const st = useLabStore.getState();
         simBridge.runCalibration(mode);
-        if (mode === 'home') {
-          st.setManualNozzlePose([0, 0, 0]);
-          st.setHomedAtLeastOnce(true);
-          st.markObjectiveComplete('home');
-        } else if (mode === 'g29_probe') {
+      if (mode === 'home') {
+        st.setHomedAtLeastOnce(true);
+        st.markObjectiveComplete('home');
+      } else if (mode === 'g29_probe') {
           st.markObjectiveComplete('level');
         } else if (mode === 'manual_level') {
           st.setMachineConfig({ manualLevelingCompleted: true });
@@ -702,6 +725,7 @@ export const ViewportPane = memo(function ViewportPane() {
           st.model?.overhangRatio ?? 0,
           st.model?.contactAreaMm2 ?? 400,
         );
+        simBridge.setProcessConfig(st.printerProcess, st.slsConfig, st.slaConfig);
         st.markGcodeTransmitted();
         st.setActiveMainView('studio');
         if (st.viewportLayout === 'max-model') {
@@ -718,6 +742,23 @@ export const ViewportPane = memo(function ViewportPane() {
           }
           st.setPlaybackState({ speedMultiplier: effectiveSpeed });
           return;
+        }
+        if (nextPlaying && st.printerProcess === 'fdm') {
+          const polyCheck = POLYMER_PROFILES[st.slicer.polymer];
+          if (st.slicer.nozzleTempC < polyCheck.minMeltNozzleTemp) {
+            simBridge.sendLiveControls({ nozzleTempTarget: st.slicer.nozzleTempC });
+            st.pushDiagnostic({
+              id: `ui-undermelt-${Date.now()}`,
+              timestampSec: Math.round(transientTelemetry.simTimeSec * 10) / 10,
+              layerIdx: st.currentLayer,
+              faultType: 'under_melt',
+              severity: 'critical',
+              title: `Temperature Below ${polyCheck.id} Melt Point`,
+              message: `Temperature too low to melt ${polyCheck.id} — increase head temperature above ${polyCheck.minMeltNozzleTemp}°C.`,
+              rootCauseHint: `Raise Nozzle Temperature to >= ${polyCheck.recommendedNozzleTemp}°C before starting print.`,
+            });
+            return;
+          }
         }
         if (nextPlaying && st.lifecycleState === SimLifecycleState.IDLE) {
           firstBeadClearRef.current = false;
@@ -757,12 +798,31 @@ export const ViewportPane = memo(function ViewportPane() {
         });
       },
       cleanupSupports: () => {
-        useLabStore.getState().setPostPrintStage('cleaning');
-        sceneRef.current?.startCleanupSupports();
+        const st = useLabStore.getState();
+        if (!st.hasPrintableSupports || (!st.slicer.supportsEnabled && !st.isCustomGcode)) {
+          return;
+        }
+        st.setPostPrintStage('cleaning', false);
+        sceneRef.current?.startCleanupSupports(st.slicer.supportsEnabled || st.isCustomGcode);
       },
       removeFinishedPart: () => {
         simBridge.reset();
+        useLabStore.setState({
+          slsPowderCleared: false,
+          slaIpaWashed: false,
+          slaUvCured: false,
+        });
         sceneRef.current?.startRemoveFinishedPart();
+      },
+      triggerFinishPostProcess: (mode) => {
+        const vpScene = sceneRef.current;
+        if (!vpScene) return;
+        vpScene.startFinishPostProcess(mode, () => {
+          const store = useLabStore.getState();
+          if (mode === 'sls_dust') store.setPostProcessFlag('slsPowderCleared', true);
+          else if (mode === 'sla_wash') store.setPostProcessFlag('slaIpaWashed', true);
+          else if (mode === 'sla_cure') store.setPostProcessFlag('slaUvCured', true);
+        });
       },
     });
 
@@ -789,6 +849,31 @@ export const ViewportPane = memo(function ViewportPane() {
   useEffect(() => {
     sceneRef.current?.setThemeMode(themeMode);
   }, [themeMode]);
+
+  useEffect(() => {
+    setMachineTab('none');
+    setPartInspectorInfo(null);
+    simBridgeRef.current?.setProcessConfig(
+      printerProcess,
+      useLabStore.getState().slsConfig,
+      useLabStore.getState().slaConfig,
+    );
+    sceneRef.current?.setPrinterProcess(printerProcess);
+  }, [printerProcess]);
+
+  useEffect(() => {
+    const finishVisible = activeMainView === 'finish' && postPrintStage !== 'none';
+    sceneRef.current?.setFinishStageActive(finishVisible, {
+      slsPowderCleared,
+      slaUvCured,
+    });
+  }, [activeMainView, postPrintStage, printerProcess, slsPowderCleared, slaIpaWashed, slaUvCured]);
+
+  useEffect(() => {
+    sceneRef.current?.setLiveSlsConfig(slsConfig);
+    sceneRef.current?.setLiveSlaConfig(slaConfig);
+    simBridgeRef.current?.setProcessConfig(printerProcess, slsConfig, slaConfig);
+  }, [printerProcess, slsConfig, slaConfig]);
 
   // Reactive real-time slicing whenever any Model/Slicer setting changes (0ms toggles, ~80ms sliders)
   useEffect(() => {
@@ -932,15 +1017,27 @@ export const ViewportPane = memo(function ViewportPane() {
     (lifecycleState !== SimLifecycleState.IDLE &&
       lifecycleState !== SimLifecycleState.COMPLETED);
   const poly = POLYMER_PROFILES[slicer.polymer];
+  const slsMat = SLS_MATERIALS[slsConfig.material];
+  const slaMat = SLA_MATERIALS[slaConfig.material];
+  const isPostPrintCooling =
+    lifecycleState === SimLifecycleState.FINISHING ||
+    lifecycleState === SimLifecycleState.COMPLETED ||
+    lifecycleState === SimLifecycleState.COOLDOWN;
+  const underMeltActive =
+    printerProcess === 'fdm' &&
+    (activeFaults.includes('under_melt') || slicer.nozzleTempC < poly.minMeltNozzleTemp);
   const overheatActive =
-    activeFaults.includes('overheat_nozzle') ||
-    activeFaults.includes('overheat_bed') ||
-    slicer.nozzleTempC > poly.overheatNozzleTemp ||
-    slicer.bedTempC > poly.overheatBedTemp;
+    printerProcess === 'fdm' &&
+    (activeFaults.includes('overheat_nozzle') ||
+      activeFaults.includes('overheat_bed') ||
+      (!isPostPrintCooling &&
+        (slicer.nozzleTempC > poly.overheatNozzleTemp || slicer.bedTempC > poly.overheatBedTemp)));
   const fanOffWarningActive =
-    activeFaults.includes('heat_buildup') ||
-    (isPrintingOrPaused && currentLayer >= 1 && slicer.fanPercent === 0 && poly.id === 'PLA');
+    printerProcess === 'fdm' &&
+    (activeFaults.includes('heat_buildup') ||
+      (isPrintingOrPaused && currentLayer >= 1 && slicer.fanPercent === 0 && poly.id === 'PLA'));
   const liveSliceSignature = getLiveSliceSignature({
+    printerProcess,
     model,
     creatorAssemblyVersion,
     modelSourceMode,
@@ -965,7 +1062,7 @@ export const ViewportPane = memo(function ViewportPane() {
       <div className="z-10 flex shrink-0 items-center justify-between gap-2 border-b border-[#E4E4E7] bg-white/95 px-3 py-2 backdrop-blur-md">
         <div className="flex min-w-0 items-center gap-2 font-mono text-[10px] text-[#52525B] tabular-nums">
           <span className="font-sans text-xs font-semibold text-[#111113]">
-            3D Printer Simulation
+            {PRINTER_PROCESS_LABELS[printerProcess]}
           </span>
           <span className="text-[#D4D4D8]">·</span>
           <span data-testid="fps-counter" className="font-semibold text-[#111113]">
@@ -1044,20 +1141,31 @@ export const ViewportPane = memo(function ViewportPane() {
           </div>
         )}
 
-        {(overheatActive || fanOffWarningActive) && (
+        {(underMeltActive || overheatActive || fanOffWarningActive) && (
           <div
-            data-testid={overheatActive ? 'overheat-warning-banner' : 'fan-off-warning-banner'}
+            data-testid={
+              underMeltActive
+                ? 'undermelt-error-banner'
+                : overheatActive
+                  ? 'overheat-warning-banner'
+                  : 'fan-off-warning-banner'
+            }
             className={`absolute inset-x-3 ${settingsChangedWhileActive ? 'top-14' : 'top-3'} z-20 mx-auto flex max-w-md items-center gap-2 rounded-xl border px-3 py-2 text-[11px] font-medium shadow-md backdrop-blur-md ${
-              overheatActive
+              underMeltActive || overheatActive
                 ? 'border-red-300 bg-red-50/95 text-red-900 dark:border-red-500/40 dark:bg-red-950/85 dark:text-red-100'
                 : 'border-amber-300 bg-amber-50/95 text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/85 dark:text-amber-100'
             }`}
           >
             <AlertTriangle
-              className={`h-4 w-4 shrink-0 ${overheatActive ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400'}`}
+              className={`h-4 w-4 shrink-0 ${underMeltActive || overheatActive ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400'}`}
             />
             <span>
-              {overheatActive ? (
+              {underMeltActive ? (
+                <>
+                  Temperature too low to melt {poly.id} — increase head temperature above{' '}
+                  {poly.minMeltNozzleTemp}°C.
+                </>
+              ) : overheatActive ? (
                 <>
                   <strong>Overheating Detected:</strong> {poly.id} exceeds safe thermal limit (
                   {poly.minNozzleTemp}–{poly.maxNozzleTemp}°C noz / {poly.minBedTemp}–{poly.maxBedTemp}°C
@@ -1094,6 +1202,18 @@ export const ViewportPane = memo(function ViewportPane() {
           </div>
         )}
 
+        {/* 7-Second Hover Part Inspector Dialog (FDM / SLS / SLA) */}
+        <PartInspectorTooltip
+          meta={partInspectorInfo?.meta ?? null}
+          clientX={partInspectorInfo?.clientX ?? 0}
+          clientY={partInspectorInfo?.clientY ?? 0}
+          containerRect={mountRef.current ? mountRef.current.getBoundingClientRect() : null}
+          onClose={() => {
+            setPartInspectorInfo(null);
+            sceneRef.current?.dismissHoverInspector();
+          }}
+        />
+
         {/* Cross-Section Z-Plane Slider */}
         {cameraPreset === 'cross-section' && (
           <div className="absolute left-1/2 top-3 z-10 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[#E4E4E7] bg-white/92 px-3 py-1 text-[11px] shadow-sm backdrop-blur-md">
@@ -1129,15 +1249,59 @@ export const ViewportPane = memo(function ViewportPane() {
                     : 'Print Complete'}
               </span>
 
+              {postPrintStage === 'completed' &&
+                printerProcess === 'sls' &&
+                !slsPowderCleared && (
+                  <button
+                    type="button"
+                    data-testid="bar-clear-powder-btn"
+                    onClick={() => viewportActions?.triggerFinishPostProcess('sls_dust')}
+                    className="touch-target flex items-center gap-1 rounded-xl bg-[#111113] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#27272A]"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    Clear Powder / Dust
+                  </button>
+                )}
+
+              {postPrintStage === 'completed' &&
+                printerProcess === 'sla' &&
+                !slaIpaWashed && (
+                  <button
+                    type="button"
+                    data-testid="bar-ipa-wash-btn"
+                    onClick={() => viewportActions?.triggerFinishPostProcess('sla_wash')}
+                    className="touch-target flex items-center gap-1 rounded-xl bg-[#111113] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#27272A]"
+                  >
+                    Dip in IPA Wash Tank
+                  </button>
+                )}
+
+              {postPrintStage === 'completed' &&
+                printerProcess === 'sla' &&
+                slaIpaWashed &&
+                !slaUvCured && (
+                  <button
+                    type="button"
+                    data-testid="bar-uv-cure-btn"
+                    onClick={() => viewportActions?.triggerFinishPostProcess('sla_cure')}
+                    className="touch-target flex items-center gap-1 rounded-xl bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                  >
+                    Cure in UV Chamber
+                  </button>
+                )}
+
               {postPrintStage === 'completed' && hasPrintableSupports && (
                 <button
                   type="button"
                   data-testid="cleanup-supports-btn"
-                  onClick={() => viewportActions?.cleanupSupports()}
+                  onClick={() => {
+                    void setPostProcessFlag;
+                    viewportActions?.cleanupSupports();
+                  }}
                   className="touch-target flex items-center gap-1 rounded-xl bg-[#111113] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#27272A]"
                 >
                   <Sparkles className="h-3 w-3" />
-                  Clean Up Supports
+                  Remove Supports
                 </button>
               )}
 
@@ -1168,52 +1332,364 @@ export const ViewportPane = memo(function ViewportPane() {
 
       {/* Real-World 3D Printer Operational Machine Controls Dock */}
       <div className="z-10 max-h-[45%] shrink-0 overflow-y-auto border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 backdrop-blur-md md:max-h-none md:overflow-visible">
-        {/* Menu Tabs: Bed Level | Temps | Extrusion | Cooling */}
+        {/* Process-Adaptive Operational Machine Controls Dock */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div
             data-testid="printer-machine-tabs"
             className="flex flex-wrap items-center gap-1 rounded-xl bg-[#F3F4F6] p-0.5"
           >
-            {(
-              [
-                ['bed', 'Bed Level', Wrench],
-                ['temps', 'Temps', Flame],
-                ['extrusion', 'Extrusion', Droplets],
-                ['cooling', 'Cooling', Fan],
-              ] as const
-            ).map(([id, label, Icon]) => (
-              <button
-                key={id}
-                type="button"
-                data-testid={`machine-tab-${id}`}
-                onClick={() => setMachineTab((cur) => (cur === id ? 'none' : id))}
-                className={`touch-target flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
-                  machineTab === id
-                    ? 'bg-[#111113] text-white shadow-xs'
-                    : 'text-[#52525B] hover:text-[#111113]'
-                }`}
-              >
-                <Icon className="h-3 w-3" />
-                <span>{label}</span>
-              </button>
-            ))}
+            {printerProcess === 'fdm' &&
+              (
+                [
+                  ['bed', 'Bed Level', Wrench],
+                  ['temps', 'Temps', Flame],
+                  ['extrusion', 'Extrusion', Droplets],
+                  ['cooling', 'Cooling', Fan],
+                ] as const
+              ).map(([id, label, Icon]) => (
+                <button
+                  key={id}
+                  type="button"
+                  data-testid={`machine-tab-${id}`}
+                  onClick={() => setMachineTab((cur) => (cur === id ? 'none' : id))}
+                  className={`touch-target flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                    machineTab === id
+                      ? 'bg-[#111113] text-white shadow-xs'
+                      : 'text-[#52525B] hover:text-[#111113]'
+                  }`}
+                >
+                  <Icon className="h-3 w-3" />
+                  <span>{label}</span>
+                </button>
+              ))}
+
+            {printerProcess === 'sls' &&
+              (
+                [
+                  ['bed', 'Laser', Zap],
+                  ['temps', 'Pre-Heat', Flame],
+                  ['extrusion', 'Recoater', Wrench],
+                ] as const
+              ).map(([id, label, Icon]) => (
+                <button
+                  key={id}
+                  type="button"
+                  data-testid={`sls-tab-${id}`}
+                  onClick={() => setMachineTab((cur) => (cur === id ? 'none' : id))}
+                  className={`touch-target flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                    machineTab === id
+                      ? 'bg-[#111113] text-white shadow-xs'
+                      : 'text-[#52525B] hover:text-[#111113]'
+                  }`}
+                >
+                  <Icon className="h-3 w-3" />
+                  <span>{label}</span>
+                </button>
+              ))}
+
+            {printerProcess === 'sla' &&
+              (
+                [
+                  ['bed', 'Exposure', Sun],
+                  ['temps', 'Z-Lift', Wrench],
+                  ['extrusion', 'Resin Vat', Droplets],
+                ] as const
+              ).map(([id, label, Icon]) => (
+                <button
+                  key={id}
+                  type="button"
+                  data-testid={`sla-tab-${id}`}
+                  onClick={() => setMachineTab((cur) => (cur === id ? 'none' : id))}
+                  className={`touch-target flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                    machineTab === id
+                      ? 'bg-[#111113] text-white shadow-xs'
+                      : 'text-[#52525B] hover:text-[#111113]'
+                  }`}
+                >
+                  <Icon className="h-3 w-3" />
+                  <span>{label}</span>
+                </button>
+              ))}
           </div>
 
           <div className="flex items-center gap-1.5 font-mono text-[10px] text-[#52525B] tabular-nums">
-            <span>
-              N:{Math.round(nozzleTempActual)}/{slicer.nozzleTempC}°C
-            </span>
-            <span>·</span>
-            <span>
-              B:{Math.round(bedTempActual)}/{slicer.bedTempC}°C
-            </span>
-            <span>·</span>
-            <span>Fan:{slicer.fanPercent}%</span>
+            {printerProcess === 'fdm' && (
+              <>
+                <span>
+                  N:{Math.round(nozzleTempActual)}/{slicer.nozzleTempC}°C
+                </span>
+                <span>·</span>
+                <span>
+                  B:{Math.round(bedTempActual)}/{slicer.bedTempC}°C
+                </span>
+                <span>·</span>
+                <span>Fan:{slicer.fanPercent}%</span>
+              </>
+            )}
+            {printerProcess === 'sls' && (
+              <>
+                <span>{slsMat.id}</span>
+                <span>·</span>
+                <span>{slsConfig.laserPowerW}W</span>
+                <span>·</span>
+                <span>Pre-Heat:{slsConfig.bedPreheatC}°C</span>
+                <span>·</span>
+                <span>Scan:{slsConfig.scanSpeedMmS}mm/s</span>
+              </>
+            )}
+            {printerProcess === 'sla' && (
+              <>
+                <span>{slaMat.name.split(' ')[0]}</span>
+                <span>·</span>
+                <span>{slaConfig.wavelengthNm}nm UV</span>
+                <span>·</span>
+                <span>Exp:{slaConfig.exposureTimeS.toFixed(1)}s</span>
+                <span>·</span>
+                <span>Lift:{slaConfig.liftHeightMm.toFixed(1)}mm</span>
+              </>
+            )}
           </div>
         </div>
 
-        {/* Active Machine Control Drawer Content */}
-        {machineTab === 'bed' && (
+        {/* Process-Adaptive Machine Drawer Content */}
+        {printerProcess === 'sls' && machineTab === 'bed' && (
+          <div className="mt-2 grid gap-3 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-2.5 sm:grid-cols-2">
+            <label className="block">
+              <div className="flex justify-between text-[11px] font-medium text-[#111113]">
+                <span>Laser Power</span>
+                <span className="font-mono tabular-nums">{slsConfig.laserPowerW} W</span>
+              </div>
+              <input
+                type="range"
+                data-testid="sls-laser-power-slider"
+                min={15}
+                max={400}
+                step={5}
+                value={slsConfig.laserPowerW}
+                onChange={(e) => setSlsConfig({ laserPowerW: Number.parseInt(e.target.value, 10) })}
+                className="mt-1 w-full accent-[#111113]"
+              />
+            </label>
+            <label className="block">
+              <div className="flex justify-between text-[11px] font-medium text-[#111113]">
+                <span>Galvo Scan Speed</span>
+                <span className="font-mono tabular-nums">{slsConfig.scanSpeedMmS} mm/s</span>
+              </div>
+              <input
+                type="range"
+                data-testid="sls-scan-speed-slider"
+                min={600}
+                max={5000}
+                step={100}
+                value={slsConfig.scanSpeedMmS}
+                onChange={(e) => setSlsConfig({ scanSpeedMmS: Number.parseInt(e.target.value, 10) })}
+                className="mt-1 w-full accent-[#111113]"
+              />
+            </label>
+          </div>
+        )}
+
+        {printerProcess === 'sls' && machineTab === 'temps' && (
+          <div className="mt-2 grid gap-3 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-2.5 sm:grid-cols-2">
+            <label className="block">
+              <div className="flex justify-between text-[11px] font-medium text-[#111113]">
+                <span>Powder Bed Pre-Heat</span>
+                <span className="font-mono tabular-nums">{slsConfig.bedPreheatC}°C</span>
+              </div>
+              <input
+                type="range"
+                data-testid="sls-bed-preheat-slider"
+                min={100}
+                max={220}
+                step={2}
+                value={slsConfig.bedPreheatC}
+                onChange={(e) => setSlsConfig({ bedPreheatC: Number.parseInt(e.target.value, 10) })}
+                className="mt-1 w-full accent-[#111113]"
+              />
+            </label>
+            <label className="block">
+              <div className="flex justify-between text-[11px] font-medium text-[#111113]">
+                <span>Sinter Chamber Target</span>
+                <span className="font-mono tabular-nums">{slsConfig.chamberTempTargetC}°C</span>
+              </div>
+              <input
+                type="range"
+                data-testid="sls-chamber-temp-slider"
+                min={100}
+                max={220}
+                step={2}
+                value={slsConfig.chamberTempTargetC}
+                onChange={(e) =>
+                  setSlsConfig({ chamberTempTargetC: Number.parseInt(e.target.value, 10) })
+                }
+                className="mt-1 w-full accent-[#111113]"
+              />
+            </label>
+          </div>
+        )}
+
+        {printerProcess === 'sls' && machineTab === 'extrusion' && (
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-2.5">
+            <label className="flex min-w-[200px] flex-1 items-center gap-2 text-[11px]">
+              <span className="font-medium text-[#111113]">Recoater Speed:</span>
+              <input
+                type="range"
+                data-testid="sls-recoater-speed-slider"
+                min={50}
+                max={250}
+                step={10}
+                value={slsConfig.recoaterSpeedMmS}
+                onChange={(e) =>
+                  setSlsConfig({ recoaterSpeedMmS: Number.parseInt(e.target.value, 10) })
+                }
+                className="max-w-[220px] flex-1 accent-[#111113]"
+              />
+              <span className="font-mono font-semibold tabular-nums">
+                {slsConfig.recoaterSpeedMmS} mm/s
+              </span>
+            </label>
+            <button
+              type="button"
+              data-testid="sls-home-piston-btn"
+              onClick={() => viewportActions?.runCalibration('home')}
+              className="rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#111113] hover:bg-[#F3F4F6]"
+            >
+              Reset Build Piston
+            </button>
+          </div>
+        )}
+
+        {printerProcess === 'sla' && machineTab === 'bed' && (
+          <div className="mt-2 grid gap-3 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-2.5 sm:grid-cols-3">
+            <label className="block">
+              <div className="flex justify-between text-[11px] font-medium text-[#111113]">
+                <span>Exposure Time</span>
+                <span className="font-mono tabular-nums">{slaConfig.exposureTimeS.toFixed(1)} s</span>
+              </div>
+              <input
+                type="range"
+                data-testid="sla-exposure-slider"
+                min={1.0}
+                max={6.0}
+                step={0.2}
+                value={slaConfig.exposureTimeS}
+                onChange={(e) =>
+                  setSlaConfig({ exposureTimeS: Number.parseFloat(e.target.value) })
+                }
+                className="mt-1 w-full accent-[#111113]"
+              />
+            </label>
+            <label className="block">
+              <div className="flex justify-between text-[11px] font-medium text-[#111113]">
+                <span>Bottom Exposure</span>
+                <span className="font-mono tabular-nums">{slaConfig.bottomExposureS} s</span>
+              </div>
+              <input
+                type="range"
+                data-testid="sla-bottom-exposure-slider"
+                min={10}
+                max={60}
+                step={2}
+                value={slaConfig.bottomExposureS}
+                onChange={(e) =>
+                  setSlaConfig({ bottomExposureS: Number.parseInt(e.target.value, 10) })
+                }
+                className="mt-1 w-full accent-[#111113]"
+              />
+            </label>
+            <div className="flex items-end justify-between gap-2">
+              <div className="text-[10px] text-[#52525B]">
+                LED Array: <strong className="text-[#111113]">405 nm UV</strong>
+              </div>
+              <button
+                type="button"
+                data-testid="sla-uv-test-btn"
+                onClick={() => setSlaConfig({ uvTestActive: !slaConfig.uvTestActive })}
+                className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                  slaConfig.uvTestActive
+                    ? 'bg-indigo-600 text-white'
+                    : 'border border-[#E4E4E7] bg-white text-[#111113] hover:bg-[#F3F4F6]'
+                }`}
+              >
+                {slaConfig.uvTestActive ? '405nm UV ON' : 'Test 405nm UV'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {printerProcess === 'sla' && machineTab === 'temps' && (
+          <div className="mt-2 grid gap-3 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-2.5 sm:grid-cols-3">
+            <label className="block">
+              <div className="flex justify-between text-[11px] font-medium text-[#111113]">
+                <span>Lift Height</span>
+                <span className="font-mono tabular-nums">{slaConfig.liftHeightMm.toFixed(1)} mm</span>
+              </div>
+              <input
+                type="range"
+                data-testid="sla-lift-height-slider"
+                min={3}
+                max={12}
+                step={0.5}
+                value={slaConfig.liftHeightMm}
+                onChange={(e) => setSlaConfig({ liftHeightMm: Number.parseFloat(e.target.value) })}
+                className="mt-1 w-full accent-[#111113]"
+              />
+            </label>
+            <label className="block">
+              <div className="flex justify-between text-[11px] font-medium text-[#111113]">
+                <span>Lift Speed</span>
+                <span className="font-mono tabular-nums">{slaConfig.liftSpeedMmS} mm/s</span>
+              </div>
+              <input
+                type="range"
+                data-testid="sla-lift-speed-slider"
+                min={25}
+                max={120}
+                step={5}
+                value={slaConfig.liftSpeedMmS}
+                onChange={(e) => setSlaConfig({ liftSpeedMmS: Number.parseInt(e.target.value, 10) })}
+                className="mt-1 w-full accent-[#111113]"
+              />
+            </label>
+            <div className="flex items-end justify-end gap-1.5">
+              <button
+                type="button"
+                data-testid="sla-hood-toggle-btn"
+                onClick={() => setSlaConfig({ uvHoodClosed: !slaConfig.uvHoodClosed })}
+                className="rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#111113] hover:bg-[#F3F4F6]"
+              >
+                {slaConfig.uvHoodClosed ? 'Open UV Hood' : 'Close UV Hood'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {printerProcess === 'sla' && machineTab === 'extrusion' && (
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-2.5">
+            <label className="flex min-w-[200px] flex-1 items-center gap-2 text-[11px]">
+              <span className="font-medium text-[#111113]">Resin Vat Temp:</span>
+              <input
+                type="range"
+                data-testid="sla-vat-temp-slider"
+                min={20}
+                max={40}
+                step={1}
+                value={slaConfig.vatTempTargetC}
+                onChange={(e) =>
+                  setSlaConfig({ vatTempTargetC: Number.parseInt(e.target.value, 10) })
+                }
+                className="max-w-[200px] flex-1 accent-[#111113]"
+              />
+              <span className="font-mono font-semibold tabular-nums">{slaConfig.vatTempTargetC}°C</span>
+            </label>
+            <span className="text-[10px] text-[#52525B]">
+              FEP Peel Film Tension: <strong className="text-[#111113]">Nominal</strong>
+            </span>
+          </div>
+        )}
+
+        {/* Active FDM Machine Control Drawer Content */}
+        {printerProcess === 'fdm' && machineTab === 'bed' && (
           <div className="mt-2 grid gap-2 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-2.5 sm:grid-cols-2">
             <div className="space-y-2">
               <div className="grid grid-cols-3 gap-1">
@@ -1322,7 +1798,7 @@ export const ViewportPane = memo(function ViewportPane() {
           </div>
         )}
 
-        {machineTab === 'temps' && (
+        {printerProcess === 'fdm' && machineTab === 'temps' && (
           <div className="mt-2 grid gap-3 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-2.5 sm:grid-cols-2">
             <label className="block">
               <div className="flex justify-between text-[11px] font-medium text-[#111113]">
@@ -1371,7 +1847,7 @@ export const ViewportPane = memo(function ViewportPane() {
           </div>
         )}
 
-        {machineTab === 'extrusion' && (
+        {printerProcess === 'fdm' && machineTab === 'extrusion' && (
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-2.5">
             <div className="flex flex-wrap gap-1.5">
               <button
@@ -1399,16 +1875,18 @@ export const ViewportPane = memo(function ViewportPane() {
               <button
                 type="button"
                 data-testid="extrude-purge-btn"
+                disabled={underMeltActive}
                 onClick={() => viewportActions?.runExtrudeAction('extrude', 10)}
-                className="rounded-lg bg-[#111113] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#27272A]"
+                className="rounded-lg bg-[#111113] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#27272A] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Extrude +10mm
               </button>
               <button
                 type="button"
                 data-testid="extrude-retract-btn"
+                disabled={underMeltActive}
                 onClick={() => viewportActions?.runExtrudeAction('retract', 10)}
-                className="rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1 text-[11px] font-medium text-[#111113] hover:bg-[#F3F4F6]"
+                className="rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1 text-[11px] font-medium text-[#111113] hover:bg-[#F3F4F6] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Retract -10mm
               </button>
@@ -1433,7 +1911,7 @@ export const ViewportPane = memo(function ViewportPane() {
           </div>
         )}
 
-        {machineTab === 'cooling' && (
+        {printerProcess === 'fdm' && machineTab === 'cooling' && (
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-2.5">
             <label className="flex flex-1 items-center gap-2 text-[11px]">
               <span className="font-medium text-[#111113]">Part Cooling Fan:</span>

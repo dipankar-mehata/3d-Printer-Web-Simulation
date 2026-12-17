@@ -67,6 +67,7 @@ export interface GcodeTimeline {
   travelCountAtSeg: Uint32Array;
   totalPartBeads: number;
   totalSupportBeads: number;
+  totalActualSupportBeads?: number;
 }
 
 export interface CompiledCommandBuffer {

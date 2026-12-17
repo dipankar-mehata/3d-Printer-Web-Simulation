@@ -1,135 +1,80 @@
-# 3D Printing Virtual Lab
+# Zero-Cost, Open-Source 3D Printing Virtual Lab
 
-A **100% client-side, local-first FDM 3D Printing Virtual Lab** built to run entirely in the browser with **$0/month recurring server infrastructure cost**.
+A production-grade, **100% client-side, local-first 3D Printing Virtual Lab** supporting **FDM**, **SLS**, and **SLA** additive manufacturing processes—operating at **$0/month recurring infrastructure cost** at arbitrary user scale.
 
-## Overview
-
-The 3D Printing Virtual Lab simulates the complete FDM 3D printing workflow in the browser—from loading 3D meshes and slicing toolpaths in WebAssembly to executing Marlin-style G-code kinematics, thermal modeling, failure-mode simulation, and an offline-capable AI lab tutor.
-
-### Key Capabilities
-
-- **Interactive 3D Viewport:** Built with Three.js (`WebGPURenderer` with automatic `WebGL2` fallback), rigged FDM printer digital twin, real-time overhang inspection, chunked extrusion visualization, and organic support tree rendering.
-- **In-Browser WASM Slicer (`crates/slicer-wasm`):** Rust (`+simd128`) + `manifold-3d` + `clipper2-rust` compiled to WebAssembly with permissive open-source dependencies.
-- **Kinematics & Physics Simulation:** Dedicated Web Worker executing Marlin G-code (`G0/G1`, `G28`, `G29`, `M104/M109`, `M140/M190`, `M106/M107`), `120 Hz` trapezoidal lookahead (`1x–100x` playback), thermal RC ODEs, and deterministic failure simulations (`bed_adhesion`, `warping`, `stringing`, `overhang_sag`).
-- **Offline-Ready AI Tutor:** Hybrid BM25 + vector search (`@orama/orama`) over a pre-built knowledge base with multi-layer prompt-injection guardrails, read-only telemetry grounding, and tiered client-side inference (`WebLLM` → `wllama` → extractive fallback).
-- **Zero Backend & Privacy-First:** All slicing, simulation, and storage (`OPFS` / Cache API) stay on the user's device. No API keys or server-side databases are required.
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 ---
 
-## Project Structure
+## Key Features
 
-```text
-.
-├── apps/
-│   └── web/                # React 19 + TypeScript + Vite + Three.js frontend & workers
-├── crates/
-│   └── slicer-wasm/        # Rust/WebAssembly slicer crate
-├── packages/
-│   ├── kb-pipeline/        # Knowledge base indexing & guardrail evaluation
-│   ├── protocol/           # Shared worker RPC & ring-buffer types
-│   └── tests-e2e/          # Playwright end-to-end tests
-├── docs/                   # Architecture, ADRs, specs, and user lab manual
-├── scripts/                # Build, license audit, and bundle verification scripts
-└── wrangler.toml           # Cloudflare Pages configuration
-```
+### 1. Multi-Process 3D Printer Digital Twins
+- **FDM (Filament — PLA, PETG, ABS):**
+  - Articulated X-bed (`BedCarriage_X`), Y/Z printhead (`ZCarriageBridge` + `PrintHeadCarriage_Y`), rotating dual Z-leadscrews, flexing PTFE tube, rotating filament spool, and heated brass nozzle.
+  - Real-time 4-corner elongating leveling screws, compression springs, and knurled thumbwheels with exact bed tilt plane & Z-offset physics.
+  - Continuous `G28` homing trajectory, `G29` auto bed leveling mesh, under-melt temperature guard, and lumped-capacitance thermal ODEs (natural + forced fan convection).
+- **SLS (Selective Laser Sintering — PA12, AlSi10Mg, Ti6Al4V):**
+  - Powder-bed chamber, recessed build piston, feed hopper, overflow bin, X-Y galvo laser scanning mirror, and motorized recoater roller with sweep-synchronized powder dust particles.
+- **SLA (UV Resin — Standard, Tough ABS-Like, High-Temp):**
+  - Transparent lower optical chassis exposing the pulsing 405 nm UV LED matrix, collimated optical cone, monochrome masking LCD, and rotating Z-axis stepper drive coupler.
+  - Inverted Z-axis build plate, resin vat with FEP film, and peel/lift layer curing cycle.
+
+### 2. Dual-Viewport Workspace & Responsive UX
+- **Viewport A — 3D Model & Slicer Studio:**
+  - **Create Model:** Built-in parametric 3D creator (Cube, Cylinder, Cone, Sphere, Arch/Bridge, Hollow Bracket) with live dimensions, rotation, scale, and bed drop (`minZ = 0`).
+  - **Import Model:** Drag-and-drop `.stl` (ASCII & Binary), `.obj`, `.3mf` (`fflate`), `.glb`/`.gltf`, and `.gcode` with automatic centering, unit normalization, and `manifold-3d` repair.
+  - **Real-Time Rust/WASM Slicer:** $O(N+K)$ sweep-line slicing, `Grid` / `Honeycomb` / `Gyroid` infill with live Density (`0–100%`) & Angle (`0°–180°`), and organic Tree / Standard supports.
+- **Viewport B — 3D Printer Simulation:**
+  - Deterministic layer-by-layer deposition (`ExtrusionPool` + `SupportExtrusionPool`) with non-skipping, non-overwriting layer scrubbing.
+  - **4-Second Hover Part Inspector:** Hover continuously over any printer sub-assembly for `> 4 seconds` to highlight the component and view its role and print impact.
+  - **Maximize / Minimize & Draggable PiP:** Maximize either viewport with a live, freely draggable Picture-in-Picture preview of the other.
+- **Post-Print Finish Page & End Result Analysis:**
+  - Process-specific post-processing (FDM support removal with guarded shatter effect, SLS powder clearing, SLA IPA wash & UV cure).
+  - Docked or freely floating End Result Analysis card with `×` Cut button and automatic dismissal on view changes.
+- **Light & Dark Monochromatic Themes:** CSS-variable-driven theming synced across UI, `uPlot` telemetry charts, and both Three.js viewports.
+- **All-Device Responsive:** Tuned for Desktop, Tablet, iOS, and Android (`100dvh`, safe-area insets, touch orbit/pinch-pan).
+
+### 3. Client-Side AI Lab Assistant & Guided Labs
+- **Guided Labs (1–6):** Interactive calibration, overhang/support, thermal, and multi-process diagnostics.
+- **Hybrid RAG + Local LLM:** `Orama` hybrid BM25/vector search + 4-layer domain guardrail, with optional WebGPU (`@mlc-ai/web-llm`) and CPU WASM (`wllama`) inference cached in OPFS/Cache API with SHA-256 verification.
 
 ---
 
-## Local Development
+## Tech Stack (100% Permissive Open-Source)
 
-### Prerequisites
+- **Frontend:** React 19, TypeScript (strict), Vite, Tailwind CSS, Zustand, `uPlot` (MIT)
+- **3D Graphics:** Three.js `WebGPURenderer` with automatic `WebGL2` fallback, `three-mesh-bvh`, `fflate` (MIT)
+- **Computational Geometry:** Rust `slicer-wasm` (`wasm-bindgen`, MIT), `manifold-3d` (Apache-2.0), `Clipper2` (BSL-1.0)
+- **AI / Search:** `Orama` (Apache-2.0), `@huggingface/transformers` (Apache-2.0), `@mlc-ai/web-llm` (Apache-2.0), `wllama` (MIT)
+- **Testing:** Vitest + Playwright (Chromium & WebKit)
 
-- **Node.js** 20+ (22 recommended) and **npm**
-- **Rust** toolchain with `wasm32-unknown-unknown` target and `wasm-bindgen-cli` (only required if rebuilding `crates/slicer-wasm`)
+---
 
-### Quick Start
+## Local Development & Verification
 
 ```bash
-# 1. Install workspace dependencies
+# Install dependencies
 npm install
 
-# 2. Build shared protocol types
-npm run build:protocol
-
-# 3. (Optional) Compile the Rust/WASM slicer
-npm run build:wasm
-
-# 4. Start the local dev server (with COOP/COEP headers enabled)
+# Start local dev server
 npm run dev
-```
 
-### Verification & Testing
-
-```bash
-npm run typecheck          # TypeScript checks across all workspaces
-npm test                   # Unit tests + guardrail benchmark
-npm run license:check      # Permissive license audit across npm & Cargo
-npm run build              # Production build (apps/web/dist)
-npm run verify:cloudflare  # Verify <25 MiB per-file limit & COOP/COEP _headers
-npm run test:e2e           # Playwright cross-browser E2E tests
-```
-
----
-
-## Deploying & Hosting Online for Free
-
-Because this app runs **100% in the browser**, you can host the static build (`apps/web/dist`) for **$0/month** on several free platforms.
-
-### Option 1: Cloudflare Pages (Recommended — Free Tier)
-
-Cloudflare Pages is recommended because it serves from a root domain (`*.pages.dev`), respects `apps/web/public/_headers` (`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless`), and enables `SharedArrayBuffer` for maximum worker performance.
-
-#### Via GitHub Integration (Automatic Deploys)
-1. Push this repository to GitHub.
-2. Log in to the [Cloudflare Dashboard](https://dash.cloudflare.com/) and go to **Workers & Pages → Create → Pages → Connect to Git**.
-3. Select your repository (`3d-Printer-Web-Simulation`).
-4. Configure the build settings:
-   - **Build command:** `npm run build` *(or `npm run build:wasm && npm run build` if building WASM in CI)*
-   - **Build output directory:** `apps/web/dist`
-5. Click **Save and Deploy**. Every push to `main` will automatically rebuild and publish your live URL.
-
-#### Via CLI (Wrangler)
-```bash
+# Build protocol + typecheck + unit tests + production bundle
+npm run build:protocol
+npm run typecheck
+npm test
 npm run build
-npx wrangler login
-npm run deploy:cloudflare
+
+# Verify Cloudflare Pages (<25 MiB/file & COOP/COEP headers) and permissive licenses
+npm run verify:cloudflare
+npm run license:check
+
+# Run Playwright E2E suite (Chromium & WebKit)
+NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost npx playwright test --config=packages/tests-e2e/playwright.config.ts --project=chromium --project=webkit
 ```
 
 ---
-
-### Option 2: Vercel or Netlify (Free Tier)
-
-1. Connect your GitHub repository to **Vercel** or **Netlify**.
-2. Set the **Build Command** to `npm run build` and **Output Directory** to `apps/web/dist`.
-3. Add the following response headers (in `vercel.json` or `netlify.toml`) so `SharedArrayBuffer` works:
-   - `Cross-Origin-Opener-Policy: same-origin`
-   - `Cross-Origin-Embedder-Policy: credentialless`
-
----
-
-### Option 3: GitHub Pages (Free Tier)
-
-1. In your GitHub repository, go to **Settings → Pages**.
-2. Under **Build and deployment**, set **Source** to **GitHub Actions**.
-3. Create a workflow (e.g. `.github/workflows/deploy.yml`) that runs `npm ci`, builds the Rust/WASM crate and production bundle (`npm run build:wasm && npm run build`), and uploads `apps/web/dist` via `actions/upload-pages-artifact` + `actions/deploy-pages`.
-4. **Important:** Some assets (such as `/kb/*`) are fetched from the root path (`/`). GitHub Pages works cleanly when paired with a **custom root domain**; if hosting under a subpath (`username.github.io/repo-name/`), update root-relative asset paths to respect `import.meta.env.BASE_URL`. Note also that GitHub Pages does not natively send COOP/COEP headers, so the app will automatically use its non-`SharedArrayBuffer` fallback mode.
-
----
-
-## Security Practices
-
-- **No Secrets in Source:** This application requires no backend API keys, database credentials, or environment secrets.
-- **Environment Files Ignored:** `.env*`, `.dev.vars`, `.wrangler/`, and key/certificate files (`*.pem`, `*.key`, etc.) are excluded via `.gitignore`.
-- **Safe Client-Side AI:** The AI tutor enforces a 4-layer prompt-injection and domain guardrail and reads only sanitized, read-only telemetry.
-
----
-
-## Documentation
-
-- [Architecture Overview](docs/ARCHITECTURE.md)
-- [User Lab Manual (Labs 1–6)](docs/USER_LAB_MANUAL.md)
-- [Design Decisions (ADRs)](docs/adr/ADR-001-permissive-licensing.md)
 
 ## License
 
-Released under the **MIT License**.
+This project is licensed under the **MIT License** — see the [LICENSE](./LICENSE) file for details.

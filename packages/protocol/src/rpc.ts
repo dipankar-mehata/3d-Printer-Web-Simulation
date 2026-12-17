@@ -3,8 +3,11 @@ import type {
   InferenceTier,
   MachineConfig,
   ModelTransform,
+  PrinterProcessType,
   SanitizedLabTelemetry,
+  SlaProcessConfig,
   SlicerParams,
+  SlsProcessConfig,
 } from './types.js';
 import type { GcodeDialect } from './commands.js';
 import type { TransferableFrameBatch } from './sab.js';
@@ -165,6 +168,13 @@ export type SimRequest =
       requestId: string;
       action: 'load' | 'unload' | 'extrude' | 'retract';
       amountMm?: number;
+    }
+  | {
+      type: 'SIM_SET_PROCESS';
+      requestId: string;
+      processType: PrinterProcessType;
+      slsConfig?: SlsProcessConfig;
+      slaConfig?: SlaProcessConfig;
     }
   | {
       type: 'SIM_RESET';

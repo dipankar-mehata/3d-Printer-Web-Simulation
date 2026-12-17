@@ -16,6 +16,10 @@ import {
   type InfillPattern,
   POLYMER_PROFILES,
   type PolymerId,
+  SLA_MATERIALS,
+  type SlaResinId,
+  SLS_MATERIALS,
+  type SlsMaterialId,
   type SupportStyle,
 } from '@lab/protocol';
 import {
@@ -47,6 +51,9 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
   const [previewEnabled, setPreviewEnabled] = useState(false);
 
   const model = useLabStore((s) => s.model);
+  const printerProcess = useLabStore((s) => s.printerProcess);
+  const slsConfig = useLabStore((s) => s.slsConfig);
+  const slaConfig = useLabStore((s) => s.slaConfig);
   const slicer = useLabStore((s) => s.slicer);
   const machine = useLabStore((s) => s.machine);
   const transform = useLabStore((s) => s.transform);
@@ -78,6 +85,8 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
   const setModelSourceMode = useLabStore((s) => s.setModelSourceMode);
   const setSlicerParam = useLabStore((s) => s.setSlicerParam);
   const setPolymer = useLabStore((s) => s.setPolymer);
+  const setSlsMaterial = useLabStore((s) => s.setSlsMaterial);
+  const setSlaMaterial = useLabStore((s) => s.setSlaMaterial);
   const setInfillPattern = useLabStore((s) => s.setInfillPattern);
   const setFilamentFinish = useLabStore((s) => s.setFilamentFinish);
   const setPreviewLayer = useLabStore((s) => s.setPreviewLayer);
@@ -203,11 +212,11 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
   }, [slicer.supportsEnabled]);
 
   useEffect(() => {
-    if (totalLayers > 0 && previewLayer > totalLayers) {
+    if (totalLayers > 0 && (previewLayer > totalLayers || previewLayer === 0)) {
       setPreviewLayer(totalLayers);
       return;
     }
-    const clamped = Math.min(Math.max(0, previewLayer), Math.max(1, totalLayers));
+    const clamped = Math.min(Math.max(1, previewLayer), Math.max(1, totalLayers));
     studioRef.current?.setSlicePreviewMode(previewEnabled, clamped, totalLayers);
   }, [previewEnabled, previewLayer, totalLayers, setPreviewLayer]);
 
@@ -232,6 +241,8 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
   }, [modelSourceMode, creatorAssemblyVersion]);
 
   const activePoly = POLYMER_PROFILES[slicer.polymer];
+  const activeSlsMat = SLS_MATERIALS[slsConfig.material];
+  const activeSlaMat = SLA_MATERIALS[slaConfig.material];
   const selectedSampleId =
     SAMPLE_MODELS.find((m) => m.url === model?.sourceUrl || m.name === model?.name)?.id ??
     'custom';
@@ -249,6 +260,7 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
   const settingsChangedAfterSend =
     Boolean(gcodeTransmittedAt && sentSliceSignature) &&
     getLiveSliceSignature({
+      printerProcess,
       model,
       creatorAssemblyVersion,
       modelSourceMode,
@@ -495,31 +507,96 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
 
             {!isCustomGcode && (
               <div className="mt-2.5 space-y-2.5">
-                {/* Material (PLA / PETG / ABS only) */}
+                {/* Process-Specific Material */}
                 <div>
                   <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-[#111113]">
-                    <span>Material</span>
-                    <span className="font-mono text-[10px] text-[#71717A]">
-                      Tg {activePoly.tgCelsius}°C · Safe ≤{activePoly.overheatNozzleTemp}°C
+                    <span>
+                      {printerProcess === 'fdm'
+                        ? 'Material'
+                        : printerProcess === 'sls'
+                          ? 'Powder Alloy / Polymer'
+                          : 'UV Photopolymer Resin'}
+                    </span>
+                    <span className="font-mono text-[10px] text-[#71717A] tabular-nums">
+                      {printerProcess === 'fdm'
+                        ? `Melt ≥${activePoly.minMeltNozzleTemp}°C · Safe ≤${activePoly.overheatNozzleTemp}°C`
+                        : printerProcess === 'sls'
+                          ? `Melt ${activeSlsMat.meltPointC}°C · ${slsConfig.laserPowerW}W`
+                          : `${activeSlaMat.curedTensileMpa} MPa · ${slaConfig.exposureTimeS.toFixed(1)}s`}
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 gap-1">
-                    {(['PLA', 'PETG', 'ABS'] as PolymerId[]).map((poly) => (
-                      <button
-                        key={poly}
-                        type="button"
-                        data-testid={`polymer-${poly}`}
-                        onClick={() => setPolymer(poly)}
-                        className={`rounded-lg border py-1.5 text-[11px] font-semibold transition ${
-                          slicer.polymer === poly
-                            ? 'border-[#111113] bg-[#111113] text-white'
-                            : 'border-[#E4E4E7] bg-white text-[#52525B] hover:text-[#111113]'
-                        }`}
-                      >
-                        {poly}
-                      </button>
-                    ))}
-                  </div>
+
+                  {printerProcess === 'fdm' && (
+                    <div className="grid grid-cols-3 gap-1">
+                      {(['PLA', 'PETG', 'ABS'] as PolymerId[]).map((poly) => (
+                        <button
+                          key={poly}
+                          type="button"
+                          data-testid={`polymer-${poly}`}
+                          onClick={() => setPolymer(poly)}
+                          className={`rounded-lg border py-1.5 text-[11px] font-semibold transition ${
+                            slicer.polymer === poly
+                              ? 'border-[#111113] bg-[#111113] text-white'
+                              : 'border-[#E4E4E7] bg-white text-[#52525B] hover:text-[#111113]'
+                          }`}
+                        >
+                          {poly}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {printerProcess === 'sls' && (
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          ['PA12', 'PA12 Nylon'],
+                          ['AlSi10Mg', 'AlSi10Mg Al'],
+                          ['Ti6Al4V', 'Ti6Al4V Ti'],
+                        ] as [SlsMaterialId, string][]
+                      ).map(([mat, label]) => (
+                        <button
+                          key={mat}
+                          type="button"
+                          data-testid={`sls-material-${mat}`}
+                          onClick={() => setSlsMaterial(mat)}
+                          className={`rounded-lg border px-1 py-1.5 text-[10px] font-semibold transition ${
+                            slsConfig.material === mat
+                              ? 'border-[#111113] bg-[#111113] text-white'
+                              : 'border-[#E4E4E7] bg-white text-[#52525B] hover:text-[#111113]'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {printerProcess === 'sla' && (
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          ['STANDARD', 'Standard'],
+                          ['TOUGH_ABS', 'Tough ABS'],
+                          ['HIGH_TEMP', 'High-Temp'],
+                        ] as [SlaResinId, string][]
+                      ).map(([mat, label]) => (
+                        <button
+                          key={mat}
+                          type="button"
+                          data-testid={`sla-material-${mat}`}
+                          onClick={() => setSlaMaterial(mat)}
+                          className={`rounded-lg border px-1 py-1.5 text-[10px] font-semibold transition ${
+                            slaConfig.material === mat
+                              ? 'border-[#111113] bg-[#111113] text-white'
+                              : 'border-[#E4E4E7] bg-white text-[#52525B] hover:text-[#111113]'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Real-Time Layer Height */}
@@ -532,11 +609,23 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
                   </div>
                   <div className="mt-1.5 grid grid-cols-3 gap-1">
                     {(
-                      [
-                        ['fine', 0.12, 'Fine'],
-                        ['standard', 0.2, 'Std'],
-                        ['draft', 0.28, 'Draft'],
-                      ] as const
+                      printerProcess === 'sla'
+                        ? ([
+                            ['fine', 0.04, 'Ultra'],
+                            ['standard', 0.05, 'Std'],
+                            ['draft', 0.1, 'Fast'],
+                          ] as const)
+                        : printerProcess === 'sls'
+                          ? ([
+                              ['fine', 0.08, 'Fine'],
+                              ['standard', 0.1, 'Std'],
+                              ['draft', 0.16, 'Fast'],
+                            ] as const)
+                          : ([
+                              ['fine', 0.12, 'Fine'],
+                              ['standard', 0.2, 'Std'],
+                              ['draft', 0.28, 'Draft'],
+                            ] as const)
                     ).map(([id, val, label]) => (
                       <button
                         key={id}
@@ -556,9 +645,9 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
                   <input
                     type="range"
                     data-testid="layer-height-slider"
-                    min={0.08}
-                    max={0.36}
-                    step={0.02}
+                    min={printerProcess === 'sla' ? 0.04 : printerProcess === 'sls' ? 0.06 : 0.08}
+                    max={printerProcess === 'sla' ? 0.15 : printerProcess === 'sls' ? 0.22 : 0.36}
+                    step={printerProcess === 'fdm' ? 0.02 : 0.01}
                     value={slicer.layerHeightMm}
                     onChange={(e) => setSlicerParam('layerHeightMm', Number.parseFloat(e.target.value))}
                     className="mt-1.5 w-full accent-[#111113]"
@@ -750,7 +839,9 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
                 <Send className="h-3.5 w-3.5" />
                 {settingsChangedAfterSend
                   ? 'Settings Changed — Re-Send to Printer'
-                  : 'Send G-Code to 3D Printer'}
+                  : printerProcess === 'fdm'
+                    ? 'Send G-Code to 3D Printer'
+                    : `Send Slice to ${printerProcess.toUpperCase()} Printer`}
               </button>
               <button
                 type="button"

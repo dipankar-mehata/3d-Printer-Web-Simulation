@@ -815,6 +815,16 @@ export class ExtrusionPool {
     this.uCoolingSheen.value = isPrinting ? 1.0 : 0.0;
   }
 
+  public setHotNozzleStateWorld(
+    nozzleWorldPos: THREE.Vector3,
+    simTimeSec: number,
+    isPrinting: boolean,
+  ): void {
+    this.uHotPos.value.copy(nozzleWorldPos);
+    this.uSimTime.value = simTimeSec;
+    this.uCoolingSheen.value = isPrinting ? 1.0 : 0.0;
+  }
+
   public updateActiveBead(
     activeBead: {
       active: boolean;

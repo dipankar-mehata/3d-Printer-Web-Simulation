@@ -1,5 +1,10 @@
 import { FeatureTypeCode, type FeatureTypeValue } from './commands.js';
-import type { FaultType } from './types.js';
+import type {
+  FaultType,
+  PrinterProcessType,
+  SlaProcessConfig,
+  SlsProcessConfig,
+} from './types.js';
 
 export const SimLifecycleState = {
   IDLE: 0,
@@ -12,6 +17,7 @@ export const SimLifecycleState = {
   COOLDOWN: 7,
   COMPLETED: 8,
   FAILED: 9,
+  FINISHING: 10,
 } as const;
 
 export type SimLifecycleCode = (typeof SimLifecycleState)[keyof typeof SimLifecycleState];
@@ -27,6 +33,7 @@ export const LIFECYCLE_LABELS: Record<SimLifecycleCode, string> = {
   [SimLifecycleState.COOLDOWN]: 'Cooling Down',
   [SimLifecycleState.COMPLETED]: 'Completed',
   [SimLifecycleState.FAILED]: 'Fault Triggered',
+  [SimLifecycleState.FINISHING]: 'Finishing & Cooling',
 };
 
 export const FaultMask = {
@@ -38,6 +45,7 @@ export const FaultMask = {
   OVERHEAT_NOZZLE: 1 << 4,
   OVERHEAT_BED: 1 << 5,
   HEAT_BUILDUP: 1 << 6,
+  UNDER_MELT: 1 << 7,
 } as const;
 
 export function decodeFaultMask(mask: number): FaultType[] {
@@ -49,6 +57,7 @@ export function decodeFaultMask(mask: number): FaultType[] {
   if ((mask & FaultMask.OVERHEAT_NOZZLE) !== 0) faults.push('overheat_nozzle');
   if ((mask & FaultMask.OVERHEAT_BED) !== 0) faults.push('overheat_bed');
   if ((mask & FaultMask.HEAT_BUILDUP) !== 0) faults.push('heat_buildup');
+  if ((mask & FaultMask.UNDER_MELT) !== 0) faults.push('under_melt');
   return faults;
 }
 
@@ -60,15 +69,15 @@ export const EndstopBit = {
 } as const;
 
 export const SAB_HEADER_SLOTS = 16; // 64 bytes
-export const SAB_TELEMETRY_SLOTS = 36; // 144 bytes
+export const SAB_TELEMETRY_SLOTS = 40; // 160 bytes
 export const SAB_BED_MESH_SLOTS = 25; // 100 bytes (padded to 128)
 export const BEAD_FLOAT_STRIDE = 10;
 export const DEFAULT_BEAD_RING_CAPACITY = 65536;
 
 export const SAB_HEADER_OFFSET = 0;
 export const SAB_TELEMETRY_OFFSET = 64;
-export const SAB_BED_MESH_OFFSET = 208;
-export const SAB_BEAD_RING_OFFSET = 336;
+export const SAB_BED_MESH_OFFSET = 224;
+export const SAB_BEAD_RING_OFFSET = 352;
 
 export function computeSabByteLength(beadRingCapacity = DEFAULT_BEAD_RING_CAPACITY): number {
   return SAB_BEAD_RING_OFFSET + beadRingCapacity * BEAD_FLOAT_STRIDE * Float32Array.BYTES_PER_ELEMENT;
@@ -88,7 +97,34 @@ export const HeaderSlot = {
   CURRENT_SEGMENT: 10,
   TOTAL_SEGMENTS: 11,
   SCRUB_EPOCH: 12,
+  PROCESS_TYPE: 13,
+  PROCESS_STAGE: 14,
+  PROCESS_ACTIVE_FLAG: 15,
 } as const;
+
+export const ProcessTypeCode = {
+  FDM: 0,
+  SLS: 1,
+  SLA: 2,
+} as const;
+
+export const ProcessStageCode = {
+  IDLE: 0,
+  SLS_PISTON_DROP: 1,
+  SLS_RECOAT: 2,
+  SLS_SINTER: 3,
+  SLA_SUBMERGE: 4,
+  SLA_EXPOSE_UV: 5,
+  SLA_PEEL_LIFT: 6,
+} as const;
+
+export function encodeProcessType(p: PrinterProcessType): number {
+  return p === 'sls' ? ProcessTypeCode.SLS : p === 'sla' ? ProcessTypeCode.SLA : ProcessTypeCode.FDM;
+}
+
+export function decodeProcessType(code: number): PrinterProcessType {
+  return code === ProcessTypeCode.SLS ? 'sls' : code === ProcessTypeCode.SLA ? 'sla' : 'fdm';
+}
 
 export const TelemetrySlot = {
   NOZZLE_X: 0,
@@ -125,6 +161,12 @@ export const TelemetrySlot = {
   MELT_SEVERITY: 31,
   PART_TEMP_C: 32,
   HEAT_BUILDUP_SEVERITY: 33,
+  RECOATER_X_MM: 34,
+  RECOATER_ANGLE: 35,
+  UV_EXPOSURE_REM_S: 36,
+  PROCESS_Z_MM: 37,
+  CHAMBER_TEMP_C: 38,
+  ACTIVE_MASK_LAYER: 39,
 } as const;
 
 export interface BeadSegment {
@@ -180,6 +222,15 @@ export interface TelemetryFrameSnapshot {
   partTempC?: number;
   heatBuildupSeverity?: number;
   lastDeltaE?: number;
+  processType?: PrinterProcessType;
+  processStage?: number;
+  processActiveFlag?: number;
+  recoaterXMm?: number;
+  recoaterAngle?: number;
+  uvExposureRemS?: number;
+  processZMm?: number;
+  chamberTempC?: number;
+  activeMaskLayer?: number;
   activeBead?: {
     active: boolean;
     startX: number;
@@ -308,6 +359,15 @@ export function readSnapshotFromArrays(
     partTempC: telemetry[TelemetrySlot.PART_TEMP_C] ?? 24,
     heatBuildupSeverity: telemetry[TelemetrySlot.HEAT_BUILDUP_SEVERITY] ?? 0,
     lastDeltaE: telemetry[TelemetrySlot.LAST_DELTA_E] ?? 0,
+    processType: decodeProcessType(loadInt(HeaderSlot.PROCESS_TYPE)),
+    processStage: loadInt(HeaderSlot.PROCESS_STAGE),
+    processActiveFlag: loadInt(HeaderSlot.PROCESS_ACTIVE_FLAG),
+    recoaterXMm: telemetry[TelemetrySlot.RECOATER_X_MM] ?? -155,
+    recoaterAngle: telemetry[TelemetrySlot.RECOATER_ANGLE] ?? 0,
+    uvExposureRemS: telemetry[TelemetrySlot.UV_EXPOSURE_REM_S] ?? 0,
+    processZMm: telemetry[TelemetrySlot.PROCESS_Z_MM] ?? 0,
+    chamberTempC: telemetry[TelemetrySlot.CHAMBER_TEMP_C] ?? 24,
+    activeMaskLayer: Math.round(telemetry[TelemetrySlot.ACTIVE_MASK_LAYER] ?? -1),
     activeBead: {
       active: (telemetry[TelemetrySlot.ACTIVE_BEAD_FLAG] ?? 0) > 0.5,
       startX: telemetry[TelemetrySlot.ACTIVE_BEAD_START_X] ?? 0,

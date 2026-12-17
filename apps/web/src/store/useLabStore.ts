@@ -1,7 +1,9 @@
 import { create } from 'zustand';
 import {
   DEFAULT_MACHINE_CONFIG,
+  DEFAULT_SLA_CONFIG,
   DEFAULT_SLICER_PARAMS,
+  DEFAULT_SLS_CONFIG,
   FeatureTypeCode,
   type FeatureTypeValue,
   type FilamentFinish,
@@ -18,9 +20,16 @@ import {
   POLYMER_PROFILES,
   type PolymerId,
   type PostPrintStage,
+  type PrinterProcessType,
   SimLifecycleState,
   type SimLifecycleCode,
+  SLA_MATERIALS,
+  type SlaProcessConfig,
+  type SlaResinId,
   type SlicerParams,
+  SLS_MATERIALS,
+  type SlsMaterialId,
+  type SlsProcessConfig,
   type SanitizedLabTelemetry,
 } from '@lab/protocol';
 
@@ -34,6 +43,10 @@ import {
   type CustomShapeKind,
   type LegacyCreatorShapeParams,
 } from '../viewport/ParametricModelCreator';
+import {
+  computeRealLifeEngineeringAnalysis,
+  type RealLifePrintAnalytics,
+} from '../diagnostics/analysisEngine';
 
 export type TransformMode = 'translate' | 'rotate' | 'scale';
 export type ViewportLayoutMode = 'split' | 'max-model' | 'max-printer';
@@ -42,14 +55,7 @@ export type CreatorShapeKind = LegacyCreatorShapeParams['kind'];
 export type CreatorShapeParams = LegacyCreatorShapeParams;
 export type { CustomObjectItem, CustomObjectRole, CustomShapeKind, BooleanOperationType };
 
-export interface PrintAnalytics {
-  qualityScore: number;
-  qualityGrade: 'A' | 'B' | 'C' | 'D' | 'F';
-  strengthLabel: 'Low' | 'Medium' | 'High' | 'Engineering';
-  strengthScore: number;
-  realPrintTimeSec: number;
-  insights: string[];
-}
+export type PrintAnalytics = RealLifePrintAnalytics;
 
 export interface SampleModelDescriptor {
   id: string;
@@ -248,6 +254,15 @@ export interface TransientTelemetry {
   currentSegmentIdx: number;
   totalSegments: number;
   scrubEpoch: number;
+  processType: PrinterProcessType;
+  processStage: number;
+  processActiveFlag: number;
+  recoaterXMm: number;
+  recoaterAngle: number;
+  uvExposureRemS: number;
+  processZMm: number;
+  chamberTempC: number;
+  activeMaskLayer: number;
   activeBead: {
     active: boolean;
     startX: number;
@@ -294,6 +309,15 @@ export const transientTelemetry: TransientTelemetry = {
   currentSegmentIdx: 0,
   totalSegments: 0,
   scrubEpoch: 0,
+  processType: 'fdm',
+  processStage: 0,
+  processActiveFlag: 0,
+  recoaterXMm: -155,
+  recoaterAngle: 0,
+  uvExposureRemS: 0,
+  processZMm: 0,
+  chamberTempC: 24,
+  activeMaskLayer: -1,
   activeBead: {
     active: false,
     startX: 110,
@@ -329,6 +353,7 @@ export interface ViewportActions {
   scrubLayer: (layerIdx: number) => void;
   cleanupSupports: () => void;
   removeFinishedPart: () => void;
+  triggerFinishPostProcess: (mode: 'sls_dust' | 'sla_wash' | 'sla_cure') => void;
 }
 
 export interface LabStoreState {
@@ -372,6 +397,13 @@ export interface LabStoreState {
   model: LoadedModelMetadata | null;
   transform: ModelTransform;
   transformMode: TransformMode;
+
+  printerProcess: PrinterProcessType;
+  slsConfig: SlsProcessConfig;
+  slaConfig: SlaProcessConfig;
+  slsPowderCleared: boolean;
+  slaIpaWashed: boolean;
+  slaUvCured: boolean;
 
   slicer: SlicerParams;
   machine: MachineConfig;
@@ -451,6 +483,12 @@ export interface LabStoreState {
   setLoadedModel: (model: LoadedModelMetadata | null) => void;
   setSlicerParam: <K extends keyof SlicerParams>(key: K, value: SlicerParams[K]) => void;
   setPolymer: (polymer: PolymerId) => void;
+  setPrinterProcess: (process: PrinterProcessType) => void;
+  setSlsMaterial: (material: SlsMaterialId) => void;
+  setSlsConfig: (patch: Partial<SlsProcessConfig>) => void;
+  setSlaMaterial: (material: SlaResinId) => void;
+  setSlaConfig: (patch: Partial<SlaProcessConfig>) => void;
+  setPostProcessFlag: (key: 'slsPowderCleared' | 'slaIpaWashed' | 'slaUvCured', value: boolean) => void;
   setInfillPattern: (pattern: InfillPattern) => void;
   setMachineConfig: (patch: Partial<MachineConfig>) => void;
   setViewportLayout: (layout: ViewportLayoutMode) => void;
@@ -530,6 +568,7 @@ export interface LabStoreState {
 }
 
 export function getLiveSliceSignature(state: {
+  printerProcess?: PrinterProcessType;
   model: LoadedModelMetadata | null;
   creatorAssemblyVersion: number;
   modelSourceMode: ModelSourceMode;
@@ -542,6 +581,7 @@ export function getLiveSliceSignature(state: {
   const srcKey =
     state.modelSourceMode === 'create' ? `c${state.creatorAssemblyVersion}` : (state.model?.id ?? 'none');
   return [
+    state.printerProcess ?? 'fdm',
     srcKey,
     s.polymer,
     s.layerHeightMm.toFixed(3),
@@ -598,6 +638,13 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
   model: null,
   transform: { ...DEFAULT_TRANSFORM },
   transformMode: 'translate',
+
+  printerProcess: 'fdm',
+  slsConfig: { ...DEFAULT_SLS_CONFIG },
+  slaConfig: { ...DEFAULT_SLA_CONFIG },
+  slsPowderCleared: false,
+  slaIpaWashed: false,
+  slaUvCured: false,
 
   slicer: { ...DEFAULT_SLICER_PARAMS },
   machine: { ...DEFAULT_MACHINE_CONFIG, bedCornerOffsets: { ...DEFAULT_MACHINE_CONFIG.bedCornerOffsets } },
@@ -1045,6 +1092,9 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
       customGcodeOutOfBounds: false,
       postPrintStage: 'none',
       hasPrintableSupports: false,
+      slsPowderCleared: false,
+      slaIpaWashed: false,
+      slaUvCured: false,
       activeMainView: 'studio',
       endAnalysisFloating: false,
       maxMeltSeverityRecorded: 0,
@@ -1140,6 +1190,71 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
       },
     }));
   },
+
+  setPrinterProcess: (printerProcess) => {
+    set((state) => {
+      if (state.printerProcess === printerProcess) return state;
+      const defaultLayerH =
+        printerProcess === 'fdm' ? 0.2 : printerProcess === 'sls' ? 0.1 : 0.05;
+      return {
+        printerProcess,
+        playing: false,
+        lifecycleState: SimLifecycleState.IDLE,
+        currentLayer: 0,
+        postPrintStage: 'none',
+        activeMainView: 'studio',
+        endAnalysisFloating: false,
+        slsPowderCleared: false,
+        slaIpaWashed: false,
+        slaUvCured: false,
+        activeFaults: [],
+        diagnostics: [],
+        sentSliceSignature: '',
+        slicer: {
+          ...state.slicer,
+          layerHeightMm: defaultLayerH,
+        },
+      };
+    });
+  },
+
+  setSlsMaterial: (material) => {
+    const prof = SLS_MATERIALS[material];
+    set((state) => ({
+      slsConfig: {
+        ...state.slsConfig,
+        material,
+        laserPowerW: prof.recommendedLaserPowerW,
+        bedPreheatC: prof.recommendedBedPreheatC,
+        chamberTempTargetC: prof.recommendedChamberTempC,
+        recoaterSpeedMmS: prof.recommendedRecoaterSpeedMmS,
+        scanSpeedMmS: prof.recommendedScanSpeedMmS,
+      },
+    }));
+  },
+
+  setSlsConfig: (patch) =>
+    set((state) => ({ slsConfig: { ...state.slsConfig, ...patch } })),
+
+  setSlaMaterial: (material) => {
+    const prof = SLA_MATERIALS[material];
+    set((state) => ({
+      slaConfig: {
+        ...state.slaConfig,
+        material,
+        exposureTimeS: prof.recommendedExposureS,
+        bottomExposureS: prof.recommendedBottomExposureS,
+        liftHeightMm: prof.recommendedLiftHeightMm,
+        liftSpeedMmS: prof.recommendedLiftSpeedMmS,
+        vatTempTargetC: prof.recommendedVatTempC,
+      },
+    }));
+  },
+
+  setSlaConfig: (patch) =>
+    set((state) => ({ slaConfig: { ...state.slaConfig, ...patch } })),
+
+  setPostProcessFlag: (key, value) => set({ [key]: value }),
 
   setInfillPattern: (infillPattern) =>
     set((state) => ({ slicer: { ...state.slicer, infillPattern } })),
@@ -1270,6 +1385,9 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
       customGcodeOutOfBounds: false,
       postPrintStage: 'none',
       hasPrintableSupports: false,
+      slsPowderCleared: false,
+      slaIpaWashed: false,
+      slaUvCured: false,
       activeMainView: 'studio',
       endAnalysisFloating: false,
       maxMeltSeverityRecorded: 0,
@@ -1288,108 +1406,7 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
 }));
 
 export function computeRealLifeAnalytics(state: LabStoreState): PrintAnalytics {
-  const poly = POLYMER_PROFILES[state.slicer.polymer];
-  const safeLayerH = Number.isFinite(state.slicer.layerHeightMm) ? state.slicer.layerHeightMm : 0.2;
-  const safeDensity = Number.isFinite(state.slicer.infillDensityPercent)
-    ? Math.max(0, Math.min(100, state.slicer.infillDensityPercent))
-    : 20;
-  let quality = 94;
-  const insights: string[] = [];
-
-  const lhDelta = 0.2 - safeLayerH;
-  quality += lhDelta * 36;
-  if (safeLayerH <= 0.14) {
-    insights.push(`Fine ${safeLayerH.toFixed(2)}mm layers produced crisp vertical finish.`);
-  } else if (safeLayerH >= 0.28) {
-    insights.push(`Draft ${safeLayerH.toFixed(2)}mm layers traded surface smoothness for speed.`);
-  }
-
-  const overhangRatio = Number.isFinite(state.model?.overhangRatio)
-    ? (state.model?.overhangRatio ?? 0)
-    : 0;
-  if (overhangRatio > 0.08 && !state.slicer.supportsEnabled) {
-    quality -= 18;
-    insights.push('Unsupported overhang regions caused minor sagging; enable Tree Supports to fix.');
-  } else if (overhangRatio > 0.08 && state.slicer.supportsEnabled) {
-    insights.push(
-      `${state.slicer.supportStyle === 'tree' ? 'Organic tree' : 'Standard'} supports stabilized steep overhangs.`,
-    );
-  }
-
-  // Cooling adequacy penalty (especially PLA with 0% fan or heat accumulation)
-  const fanOffHeatRisk =
-    state.maxHeatBuildupRecorded > 0.15 || state.activeFaults.includes('heat_buildup');
-  if (fanOffHeatRisk) {
-    const heatPenalty = Math.round(10 + state.maxHeatBuildupRecorded * 18);
-    quality -= heatPenalty;
-    insights.push(
-      `Stopped part cooling fan caused ${poly.id} heat buildup and slight wall/overhang drooping.`,
-    );
-  } else if (state.slicer.fanPercent === 0 && poly.id === 'PLA') {
-    quality -= 6;
-    insights.push('PLA printed with 0% part fan — enabling 70–100% fan improves bridging crispness.');
-  }
-
-  if (
-    state.maxMeltSeverityRecorded > 0.1 ||
-    state.activeFaults.includes('overheat_nozzle') ||
-    state.activeFaults.includes('overheat_bed')
-  ) {
-    const meltPenalty = Math.round(16 + state.maxMeltSeverityRecorded * 26);
-    quality -= meltPenalty;
-    insights.push(
-      `Thermal overheat exceeded safe ${poly.id} envelope (${poly.overheatNozzleTemp}°C / ${poly.overheatBedTemp}°C), deforming walls.`,
-    );
-  }
-
-  const leveled = state.bedMeshReady || state.machine.manualLevelingCompleted;
-  if (leveled && !state.activeFaults.includes('bed_adhesion')) {
-    quality += 2;
-  }
-
-  if (state.activeFaults.includes('bed_adhesion')) quality -= 20;
-  if (state.activeFaults.includes('warping')) quality -= 14;
-  if (state.activeFaults.includes('stringing')) quality -= 8;
-
-  const qualityScore = Math.max(12, Math.min(100, Math.round(Number.isFinite(quality) ? quality : 80)));
-  const qualityGrade: PrintAnalytics['qualityGrade'] =
-    qualityScore >= 90 ? 'A' : qualityScore >= 80 ? 'B' : qualityScore >= 68 ? 'C' : qualityScore >= 52 ? 'D' : 'F';
-
-  // Structural Strength from polymer baseline * infill pattern * infill density * layer bonding * thermal integrity
-  const patternMult =
-    state.slicer.infillPattern === 'gyroid' ? 1.18 : state.slicer.infillPattern === 'honeycomb' ? 1.12 : 1.0;
-  const densityFactor = 0.28 + (safeDensity / 100) * 0.72;
-  const layerBond = Math.max(0.84, Math.min(1.08, 1.08 - Math.max(0, safeLayerH - 0.12) * 0.75));
-  const thermalFactor = Math.max(
-    0.55,
-    1 - Math.max(state.maxMeltSeverityRecorded, state.maxHeatBuildupRecorded * 0.7) * 0.42,
-  );
-  const rawStrength = (poly.tensileMpa / 55) * 78 * patternMult * densityFactor * layerBond * thermalFactor;
-  const strengthScore = Math.max(
-    10,
-    Math.min(100, Math.round(Number.isFinite(rawStrength) ? rawStrength : 55)),
-  );
-  const strengthLabel: PrintAnalytics['strengthLabel'] =
-    strengthScore >= 78 ? 'Engineering' : strengthScore >= 58 ? 'High' : strengthScore >= 36 ? 'Medium' : 'Low';
-
-  if (insights.length < 3) {
-    insights.push(
-      `${state.slicer.infillPattern.toUpperCase()} infill (${Math.round(safeDensity)}% @ ${state.slicer.infillAngleDeg}°) rated ${strengthLabel} strength.`,
-    );
-  }
-
-  const baseDuration = Number.isFinite(state.estimatedDurationSec) ? state.estimatedDurationSec : 0;
-  const heatupSec = Math.round(state.slicer.bedTempC * 1.1 + state.slicer.nozzleTempC * 0.35);
-  const realPrintTimeSec = Math.max(120, Math.round(baseDuration + heatupSec));
-
-  return {
-    qualityScore,
-    qualityGrade,
-    strengthLabel,
-    strengthScore,
-    realPrintTimeSec,
-    insights: insights.slice(0, 4),
-  };
+  return computeRealLifeEngineeringAnalysis(state);
 }
 
 export function buildSanitizedTelemetrySnapshot(state: LabStoreState): SanitizedLabTelemetry {

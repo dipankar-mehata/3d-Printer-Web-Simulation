@@ -2,6 +2,8 @@ import {
   type BeadSegment,
   CommandOpcode,
   type CompiledCommandBuffer,
+  DEFAULT_SLA_CONFIG,
+  DEFAULT_SLS_CONFIG,
   type DiagnosticEvent,
   EndstopBit,
   FaultMask,
@@ -9,12 +11,18 @@ import {
   type GcodeTimeline,
   type MachineConfig,
   POLYMER_PROFILES,
+  type PrinterProcessType,
+  ProcessStageCode,
   readCommand,
   SimLifecycleState,
   type SimLifecycleCode,
+  type SlaProcessConfig,
   type SlicerParams,
+  type SlsProcessConfig,
 } from '@lab/protocol';
 import { buildGcodeTimeline } from './gcodeCompiler';
+import { SlaSimKernel } from './slaSimKernel';
+import { SlsSimKernel } from './slsSimKernel';
 
 const FIXED_DT = 1 / 120;
 const AMBIENT_TEMP_C = 24.0;
@@ -77,6 +85,19 @@ export class FdmSimulationEngine {
   public totalSegments = 0;
   public scrubEpoch = 0;
 
+  public processType: PrinterProcessType = 'fdm';
+  public processStage: number = ProcessStageCode.IDLE;
+  public processActiveFlag = 0;
+  public recoaterXMm = -155;
+  public recoaterAngle = 0;
+  public uvExposureRemS = 0;
+  public processZMm = 0;
+  public activeMaskLayer = -1;
+  public slsConfig: SlsProcessConfig = { ...DEFAULT_SLS_CONFIG };
+  public slaConfig: SlaProcessConfig = { ...DEFAULT_SLA_CONFIG };
+  private slsKernel = new SlsSimKernel();
+  private slaKernel = new SlaSimKernel();
+
   private nozzlePidIntegral = 0;
   private bedPidIntegral = 0;
   private overTgHoldSec = 0;
@@ -87,9 +108,15 @@ export class FdmSimulationEngine {
   private speedMultiplier = 10;
   private timeAccumulator = 0;
 
-  // Sub-state for multi-step G28 / G29 / MOVE / WAIT / COOLDOWN
+  // Sub-state for multi-step G28 / G29 / MOVE / WAIT / FINISHING / COOLDOWN
   private stageTimerSec = 0;
   private homingStage = 0;
+  private homingTargetSafeZ = 10;
+  private standaloneHoming = false;
+  private finishingElapsedSec = 0;
+  private finishingStartZ = 0;
+  private finishingStartX = 0;
+  private finishingStartY = 0;
   private probeIndex = 0;
   private waitForNozzle = false;
   private waitForBed = false;
@@ -284,11 +311,44 @@ export class FdmSimulationEngine {
     this.lifecycleState = SimLifecycleState.IDLE;
   }
 
+  public setProcessConfig(
+    processType: PrinterProcessType,
+    slsConfig?: SlsProcessConfig,
+    slaConfig?: SlaProcessConfig,
+  ): void {
+    const processChanged = this.processType !== processType;
+    this.processType = processType;
+    if (slsConfig) this.slsConfig = { ...slsConfig };
+    if (slaConfig) this.slaConfig = { ...slaConfig };
+    if (processChanged) {
+      this.reset();
+    } else if (this.processType === 'sls' && !this.playing) {
+      this.slsKernel.syncIdleTemps(0.1, this.slsConfig, this.lifecycleState !== SimLifecycleState.IDLE);
+      this.nozzleTempTarget = this.slsConfig.chamberTempTargetC;
+      this.bedTempTarget = this.slsConfig.bedPreheatC;
+    } else if (this.processType === 'sla' && !this.playing) {
+      this.slaKernel.syncIdleState(0.1, this.slaConfig);
+      this.processActiveFlag = this.slaConfig.uvTestActive ? 1 : 0;
+      this.bedTempTarget = this.slaConfig.vatTempTargetC;
+    }
+  }
+
   public setPlayback(playing: boolean, speedMultiplier?: number): void {
-    this.playing = playing;
     if (speedMultiplier !== undefined) {
       this.speedMultiplier = Math.max(1, Math.min(100, speedMultiplier));
     }
+    if (playing && this.processType === 'fdm') {
+      const poly = POLYMER_PROFILES[this.slicerParams.polymer];
+      if (this.slicerParams.nozzleTempC < poly.minMeltNozzleTemp) {
+        this.playing = false;
+        this.activeFaultMask |= FaultMask.UNDER_MELT;
+        return;
+      }
+      this.activeFaultMask &= ~FaultMask.UNDER_MELT;
+    } else if (playing) {
+      this.activeFaultMask &= ~FaultMask.UNDER_MELT;
+    }
+    this.playing = playing;
     if (playing && this.lifecycleState === SimLifecycleState.IDLE && this.program) {
       this.lifecycleState = SimLifecycleState.PRINTING;
     }
@@ -298,12 +358,34 @@ export class FdmSimulationEngine {
     const newDiagnostics: DiagnosticEvent[] = [];
     let bedMeshUpdated = false;
     if (mode === 'home') {
-      this.nozzleX = 0;
-      this.nozzleY = 0;
-      this.nozzleZ = 0;
-      this.endstopFlags = EndstopBit.X | EndstopBit.Y | EndstopBit.Z;
-      this.lifecycleState = SimLifecycleState.IDLE;
-      this.homingStage = 2;
+      if (this.processType === 'sls') {
+        this.slsKernel.scrubToLayer(0, this.timeline, this.slicerParams, this.slsConfig);
+        this.processZMm = 0;
+        this.recoaterXMm = -155;
+        this.processStage = ProcessStageCode.IDLE;
+        this.processActiveFlag = 0;
+        this.lifecycleState = SimLifecycleState.IDLE;
+        this.playing = false;
+        return { newBeads: [], newDiagnostics, bedMeshUpdated: false };
+      }
+      if (this.processType === 'sla') {
+        this.slaKernel.scrubToLayer(0, this.timeline, this.slicerParams, this.slaConfig);
+        this.processZMm = this.slaKernel.plateBottomYMm;
+        this.processStage = ProcessStageCode.IDLE;
+        this.processActiveFlag = 0;
+        this.activeMaskLayer = -1;
+        this.lifecycleState = SimLifecycleState.IDLE;
+        this.playing = false;
+        return { newBeads: [], newDiagnostics, bedMeshUpdated: false };
+      }
+      this.standaloneHoming = true;
+      this.activeMove = null;
+      this.endstopFlags = 0;
+      this.homingStage = 0;
+      this.stageTimerSec = 0;
+      this.homingTargetSafeZ = Math.min(this.machine.buildVolumeZMm, Math.max(8, this.nozzleZ + 8));
+      this.lifecycleState = SimLifecycleState.HOMING;
+      this.playing = true;
     } else if (mode === 'g29_probe') {
       this.populatePhysicalBedErrorField();
       this.bedMeshReady = true;
@@ -350,6 +432,21 @@ export class FdmSimulationEngine {
       this.nozzleTempTarget = Math.max(0, Math.min(310, ctrl.nozzleTempTarget));
       this.slicerParams.nozzleTempC = this.nozzleTempTarget;
       if (this.nozzleTempTarget <= AMBIENT_TEMP_C) this.nozzlePidIntegral = 0;
+      const poly = POLYMER_PROFILES[this.slicerParams.polymer];
+      if (this.nozzleTempTarget > 0 && this.nozzleTempTarget < poly.minMeltNozzleTemp) {
+        this.activeFaultMask |= FaultMask.UNDER_MELT;
+        this.emitDiagnosticOnce(
+          newDiagnostics,
+          `fault-undermelt-${poly.id}`,
+          'under_melt',
+          'critical',
+          `Sub-Melt Nozzle Temp (${poly.id})`,
+          `Temperature too low to melt ${poly.id} — increase head temperature above ${poly.minMeltNozzleTemp}°C.`,
+          `Increase Nozzle Temperature to >= ${poly.recommendedNozzleTemp}°C.`,
+        );
+      } else {
+        this.activeFaultMask &= ~FaultMask.UNDER_MELT;
+      }
     }
     if (typeof ctrl.bedTempTarget === 'number' && Number.isFinite(ctrl.bedTempTarget)) {
       this.bedTempTarget = Math.max(0, Math.min(145, ctrl.bedTempTarget));
@@ -375,7 +472,8 @@ export class FdmSimulationEngine {
   ): SimTickResult {
     const newBeads: BeadSegment[] = [];
     const newDiagnostics: DiagnosticEvent[] = [];
-    const safeMinTemp = 170;
+    const poly = POLYMER_PROFILES[this.slicerParams.polymer];
+    const safeMinTemp = poly.minMeltNozzleTemp;
 
     if (action === 'load') {
       this.filamentLoaded = true;
@@ -391,18 +489,20 @@ export class FdmSimulationEngine {
     }
 
     if (Math.max(this.nozzleTempActual, this.nozzleTempTarget) < safeMinTemp) {
+      this.activeFaultMask |= FaultMask.UNDER_MELT;
       newDiagnostics.push({
         id: `cold-extrude-${Math.round(this.simTimeSec * 10)}`,
         timestampSec: Math.round(this.simTimeSec * 10) / 10,
         layerIdx: this.currentLayer,
-        faultType: 'thermal',
+        faultType: 'under_melt',
         severity: 'warning',
-        title: 'Cold Extrusion Prevented (< 170°C)',
-        message: `Nozzle at ${this.nozzleTempActual.toFixed(0)}°C is too cold to extrude. Heat nozzle >= 190°C before ${action}ing.`,
-        rootCauseHint: 'Raise Nozzle Temperature to material printing range (e.g. 205°C for PLA).',
+        title: `Cold Extrusion Prevented (< ${safeMinTemp}°C)`,
+        message: `Temperature too low to melt ${poly.id} — increase head temperature above ${poly.minMeltNozzleTemp}°C.`,
+        rootCauseHint: `Raise Nozzle Temperature to ${poly.minNozzleTemp}–${poly.maxNozzleTemp}°C before ${action}ing.`,
       });
       return { newBeads, newDiagnostics, bedMeshUpdated: false };
     }
+    this.activeFaultMask &= ~FaultMask.UNDER_MELT;
 
     const delta = action === 'extrude' ? Math.abs(amountMm) : -Math.abs(amountMm);
     const scaled = delta * (this.flowRatePercent / 100);
@@ -433,21 +533,29 @@ export class FdmSimulationEngine {
   }
 
   private evaluateOverheatPhysics(newDiagnostics: DiagnosticEvent[]): number {
-    const poly = POLYMER_PROFILES[this.slicerParams.polymer];
-    const effNoz = Math.max(this.nozzleTempActual, this.nozzleTempTarget);
-    const effBed = Math.max(this.bedTempActual, this.bedTempTarget);
+    const isActivelyPrinting =
+      this.lifecycleState === SimLifecycleState.PRINTING ||
+      this.lifecycleState === SimLifecycleState.PRIMING;
 
+    // Strictly evaluate overheat alarms ONLY while actively printing with non-zero target temp
+    if (!isActivelyPrinting) {
+      this.activeFaultMask &= ~(FaultMask.OVERHEAT_NOZZLE | FaultMask.OVERHEAT_BED);
+      this.meltSeverity = this.heatBuildupSeverity * 0.4;
+      return this.meltSeverity;
+    }
+
+    const poly = POLYMER_PROFILES[this.slicerParams.polymer];
     let nozMelt = 0;
-    if (effNoz > poly.overheatNozzleTemp) {
-      nozMelt = Math.min(1, (effNoz - poly.overheatNozzleTemp) / 35 + 0.35);
+    if (this.nozzleTempTarget > 0 && this.nozzleTempActual > poly.overheatNozzleTemp) {
+      nozMelt = Math.min(1, (this.nozzleTempActual - poly.overheatNozzleTemp) / 35 + 0.35);
       this.activeFaultMask |= FaultMask.OVERHEAT_NOZZLE;
       this.emitDiagnosticOnce(
         newDiagnostics,
         `fault-overheat-noz-${poly.id}`,
-        'thermal',
+        'overheat_nozzle',
         'critical',
         `Nozzle Overheating (${poly.id})`,
-        `Nozzle (${effNoz.toFixed(0)}°C) exceeds ${poly.overheatNozzleTemp}°C safe limit — active layers are melting/drooping.`,
+        `Nozzle (${this.nozzleTempActual.toFixed(0)}°C) exceeds ${poly.overheatNozzleTemp}°C safe limit — active layers are melting/drooping.`,
         `Reduce Nozzle Temperature to ${poly.minNozzleTemp}–${poly.maxNozzleTemp}°C.`,
       );
     } else {
@@ -455,16 +563,16 @@ export class FdmSimulationEngine {
     }
 
     let bedMelt = 0;
-    if (effBed > poly.overheatBedTemp) {
-      bedMelt = Math.min(1, (effBed - poly.overheatBedTemp) / 30 + 0.35);
+    if (this.bedTempTarget > 0 && this.bedTempActual > poly.overheatBedTemp) {
+      bedMelt = Math.min(1, (this.bedTempActual - poly.overheatBedTemp) / 30 + 0.35);
       this.activeFaultMask |= FaultMask.OVERHEAT_BED;
       this.emitDiagnosticOnce(
         newDiagnostics,
         `fault-overheat-bed-${poly.id}`,
-        'thermal',
+        'overheat_bed',
         'critical',
         `Bed Overheating & Base Melting (${poly.id})`,
-        `Bed (${effBed.toFixed(0)}°C) exceeds ${poly.overheatBedTemp}°C limit — bottom layers softening/slumping.`,
+        `Bed (${this.bedTempActual.toFixed(0)}°C) exceeds ${poly.overheatBedTemp}°C limit — bottom layers softening/slumping.`,
         `Reduce Bed Temperature to ${poly.minBedTemp}–${poly.maxBedTemp}°C.`,
       );
     } else {
@@ -511,6 +619,15 @@ export class FdmSimulationEngine {
     this.lastDeltaE = 0;
     this.currentSegmentIdx = 0;
     this.activeMove = null;
+    this.processStage = ProcessStageCode.IDLE;
+    this.processActiveFlag = 0;
+    this.recoaterXMm = -155;
+    this.recoaterAngle = 0;
+    this.uvExposureRemS = 0;
+    this.processZMm = 0;
+    this.activeMaskLayer = -1;
+    this.slsKernel.reset();
+    this.slaKernel.reset();
     this.emittedDiagKeys.clear();
   }
 
@@ -523,6 +640,60 @@ export class FdmSimulationEngine {
     if (!this.program || !this.timeline || this.timeline.segments.length === 0) {
       this.currentSegmentIdx = 0;
       return { targetBeadCount: 0 };
+    }
+
+    if (this.processType === 'sls') {
+      this.slsKernel.scrubToLayer(layerIdx, this.timeline, this.slicerParams, this.slsConfig);
+      this.currentLayer = this.slsKernel.currentLayer;
+      this.currentSegmentIdx = this.slsKernel.currentSegmentIdx;
+      this.processZMm = this.slsKernel.pistonDropMm;
+      this.recoaterXMm = this.slsKernel.recoaterXMm;
+      this.recoaterAngle = this.slsKernel.recoaterAngle;
+      this.processStage = ProcessStageCode.IDLE;
+      this.processActiveFlag = 0;
+      this.nozzleX = this.slsKernel.laserX;
+      this.nozzleY = this.slsKernel.laserY;
+      this.nozzleZ = this.slsKernel.pistonDropMm;
+      this.nozzleTempActual = this.slsKernel.chamberTempActualC;
+      this.nozzleTempTarget = this.slsConfig.chamberTempTargetC;
+      this.bedTempActual = this.slsKernel.bedPreheatActualC;
+      this.bedTempTarget = this.slsConfig.bedPreheatC;
+      this.filamentUsedGrams = this.slsKernel.sinteredMassGrams;
+      this.lifecycleState =
+        layerIdx === 0
+          ? SimLifecycleState.IDLE
+          : this.playing
+            ? SimLifecycleState.PRINTING
+            : SimLifecycleState.PAUSED;
+      const segIdx = Math.max(0, Math.min(this.timeline.segments.length - 1, this.currentSegmentIdx - 1));
+      const pCount = layerIdx === 0 ? 0 : (this.timeline.partCountAtSeg[segIdx] ?? 0);
+      const sCount = layerIdx === 0 ? 0 : (this.timeline.supportCountAtSeg[segIdx] ?? 0);
+      return { targetBeadCount: pCount + sCount };
+    }
+
+    if (this.processType === 'sla') {
+      this.slaKernel.scrubToLayer(layerIdx, this.timeline, this.slicerParams, this.slaConfig);
+      this.currentLayer = this.slaKernel.currentLayer;
+      this.currentSegmentIdx = this.slaKernel.currentSegmentIdx;
+      this.processZMm = this.slaKernel.plateBottomYMm;
+      this.activeMaskLayer = this.slaKernel.activeMaskLayer;
+      this.uvExposureRemS = this.slaKernel.uvExposureRemS;
+      this.processStage = ProcessStageCode.IDLE;
+      this.processActiveFlag = 0;
+      this.bedTempActual = this.slaKernel.vatTempActualC;
+      this.bedTempTarget = this.slaConfig.vatTempTargetC;
+      this.filamentUsedGrams = this.slaKernel.curedMassGrams;
+      this.nozzleZ = this.slaKernel.plateBottomYMm;
+      this.lifecycleState =
+        layerIdx === 0
+          ? SimLifecycleState.IDLE
+          : this.playing
+            ? SimLifecycleState.PRINTING
+            : SimLifecycleState.PAUSED;
+      const segIdx = Math.max(0, Math.min(this.timeline.segments.length - 1, this.currentSegmentIdx - 1));
+      const pCount = layerIdx === 0 ? 0 : (this.timeline.partCountAtSeg[segIdx] ?? 0);
+      const sCount = layerIdx === 0 ? 0 : (this.timeline.supportCountAtSeg[segIdx] ?? 0);
+      return { targetBeadCount: pCount + sCount };
     }
 
     const clampedLayer = Math.max(0, Math.min(this.totalLayers, layerIdx));
@@ -582,10 +753,27 @@ export class FdmSimulationEngine {
     let bedMeshUpdated = false;
     this.lastDeltaE = 0;
 
-    if (!this.playing || !this.program) {
-      // Run continuous natural + forced convection ODE even while idle/paused/fan-off
-      this.stepThermalOde(realDtSec, newDiagnostics);
-      this.evaluateOverheatPhysics(newDiagnostics);
+    if (!this.playing || (!this.program && !this.standaloneHoming)) {
+      if (this.processType === 'sls') {
+        this.slsKernel.syncIdleTemps(realDtSec, this.slsConfig, false);
+        this.nozzleTempActual = this.slsKernel.chamberTempActualC;
+        this.nozzleTempTarget = this.slsConfig.chamberTempTargetC;
+        this.bedTempActual = this.slsKernel.bedPreheatActualC;
+        this.bedTempTarget = this.slsConfig.bedPreheatC;
+        this.processActiveFlag = 0;
+        this.activeFaultMask &= ~(FaultMask.OVERHEAT_NOZZLE | FaultMask.OVERHEAT_BED);
+      } else if (this.processType === 'sla') {
+        this.slaKernel.syncIdleState(realDtSec, this.slaConfig);
+        this.bedTempActual = this.slaKernel.vatTempActualC;
+        this.bedTempTarget = this.slaConfig.vatTempTargetC;
+        this.processActiveFlag = this.slaConfig.uvTestActive ? 1 : 0;
+        this.processZMm = this.slaKernel.plateBottomYMm;
+        this.activeFaultMask &= ~(FaultMask.OVERHEAT_NOZZLE | FaultMask.OVERHEAT_BED);
+      } else {
+        // Run continuous natural + forced convection ODE even while idle/paused/fan-off
+        this.stepThermalOde(realDtSec, newDiagnostics);
+        this.evaluateOverheatPhysics(newDiagnostics);
+      }
       return { newBeads, newDiagnostics, bedMeshUpdated };
     }
 
@@ -715,53 +903,192 @@ export class FdmSimulationEngine {
     newDiagnostics: DiagnosticEvent[],
     onMeshReady: () => void,
   ): void {
-    this.stepThermalOde(dt, newDiagnostics);
-
-    if (this.lifecycleState === SimLifecycleState.COOLDOWN) {
-      // Preserve user's fanDuty setting during cooldown so 0% cools naturally via h_nat > 0
-      this.nozzleTempTarget = 0;
-      this.bedTempTarget = 0;
-      this.feedrateMmS = 0;
-      this.volumetricFlowMm3S = 0;
-      if (this.nozzleTempActual < 55 && this.bedTempActual < 42) {
+    if (this.processType === 'sls') {
+      const s = this.slsKernel.step(dt, this.timeline, this.slicerParams, this.slsConfig);
+      this.lifecycleState = s.lifecycleState;
+      this.processStage = s.processStage;
+      this.processActiveFlag = s.laserActive ? 1 : 0;
+      this.nozzleX = s.laserX;
+      this.nozzleY = s.laserY;
+      this.nozzleZ = s.pistonDropMm;
+      this.processZMm = s.pistonDropMm;
+      this.recoaterXMm = s.recoaterXMm;
+      this.recoaterAngle = s.recoaterAngle;
+      this.nozzleTempActual = s.chamberTempActualC;
+      this.nozzleTempTarget = this.slsConfig.chamberTempTargetC;
+      this.bedTempActual = s.bedPreheatActualC;
+      this.bedTempTarget = this.slsConfig.bedPreheatC;
+      this.currentLayer = s.currentLayer;
+      this.currentSegmentIdx = s.currentSegmentIdx;
+      this.filamentUsedGrams = s.sinteredMassGrams;
+      this.filamentUsedMm = s.sinteredVolumeMm3 * 0.4;
+      this.feedrateMmS = s.feedrateMmS;
+      this.volumetricFlowMm3S = s.laserActive ? this.slsConfig.laserPowerW * 0.35 : 0;
+      this.activeFaultMask = FaultMask.NONE;
+      this.meltSeverity = 0;
+      this.heatBuildupSeverity = 0;
+      if (s.completed) {
+        this.currentSegmentIdx = this.totalSegments;
         this.lifecycleState = SimLifecycleState.COMPLETED;
         this.playing = false;
       }
       return;
     }
 
-    // Handle active G28 homing animation
+    if (this.processType === 'sla') {
+      const s = this.slaKernel.step(dt, this.timeline, this.slicerParams, this.slaConfig);
+      this.lifecycleState = s.lifecycleState;
+      this.processStage = s.processStage;
+      this.processActiveFlag = s.uvActive ? 1 : 0;
+      this.processZMm = s.plateBottomYMm;
+      this.nozzleZ = s.plateBottomYMm;
+      this.uvExposureRemS = s.uvExposureRemS;
+      this.activeMaskLayer = s.activeMaskLayer;
+      this.bedTempActual = s.vatTempActualC;
+      this.bedTempTarget = this.slaConfig.vatTempTargetC;
+      this.nozzleTempActual = s.vatTempActualC;
+      this.nozzleTempTarget = this.slaConfig.vatTempTargetC;
+      this.currentLayer = s.currentLayer;
+      this.currentSegmentIdx = s.currentSegmentIdx;
+      this.filamentUsedGrams = s.curedMassGrams;
+      this.filamentUsedMm = s.curedVolumeMm3 * 0.4;
+      this.feedrateMmS = s.feedrateMmS;
+      this.volumetricFlowMm3S = s.uvActive ? 4.2 : 0;
+      this.activeFaultMask = FaultMask.NONE;
+      this.meltSeverity = 0;
+      this.heatBuildupSeverity = 0;
+      if (s.completed) {
+        this.currentSegmentIdx = this.totalSegments;
+        this.lifecycleState = SimLifecycleState.COMPLETED;
+        this.playing = false;
+      }
+      return;
+    }
+
+    this.stepThermalOde(dt, newDiagnostics);
+
+    if (this.lifecycleState === SimLifecycleState.FINISHING) {
+      this.finishingElapsedSec += dt;
+      this.feedrateMmS = 24;
+      this.volumetricFlowMm3S = 0;
+      const t = Math.min(1, this.finishingElapsedSec / 0.85);
+      const targetZ = Math.min(this.machine.buildVolumeZMm, Math.max(15, this.finishingStartZ + 15));
+      this.nozzleZ = this.finishingStartZ + (targetZ - this.finishingStartZ) * t;
+      this.nozzleX = this.finishingStartX + (12 - this.finishingStartX) * t;
+      this.nozzleY = this.finishingStartY + (200 - this.finishingStartY) * t;
+      this.activeFaultMask &= ~(FaultMask.OVERHEAT_NOZZLE | FaultMask.OVERHEAT_BED);
+      if (t >= 1) {
+        this.nozzleX = 12;
+        this.nozzleY = 200;
+        this.nozzleZ = targetZ;
+        this.feedrateMmS = 0;
+        this.currentSegmentIdx = this.totalSegments;
+        this.lifecycleState = SimLifecycleState.COMPLETED;
+        this.playing = false;
+      }
+      return;
+    }
+
+    if (this.lifecycleState === SimLifecycleState.COOLDOWN) {
+      this.nozzleTempTarget = 0;
+      this.bedTempTarget = 0;
+      this.feedrateMmS = 0;
+      this.volumetricFlowMm3S = 0;
+      this.activeFaultMask &= ~(FaultMask.OVERHEAT_NOZZLE | FaultMask.OVERHEAT_BED);
+      this.lifecycleState = SimLifecycleState.COMPLETED;
+      this.playing = false;
+      return;
+    }
+
+    // Continuous 4-stage velocity-limited G28 Homing track (safe Z lift -> X seek/bounce -> Y seek/bounce -> Z seek/bounce)
     if (this.lifecycleState === SimLifecycleState.HOMING) {
       this.stageTimerSec += dt;
+      this.volumetricFlowMm3S = 0;
       if (this.homingStage === 0) {
-        const rate = 90 * dt;
-        this.nozzleX = Math.max(0, this.nozzleX - rate);
-        this.nozzleY = Math.max(0, this.nozzleY - rate);
-        this.nozzleZ = Math.max(0, this.nozzleZ - rate * 0.4);
-        if (this.nozzleX <= 0.1 && this.nozzleY <= 0.1 && this.nozzleZ <= 0.1) {
-          this.endstopFlags = EndstopBit.X | EndstopBit.Y | EndstopBit.Z;
+        this.feedrateMmS = 45;
+        if (this.nozzleZ < this.homingTargetSafeZ) {
+          this.nozzleZ = Math.min(this.homingTargetSafeZ, this.nozzleZ + 45 * dt);
+        }
+        if (this.nozzleZ >= this.homingTargetSafeZ - 0.1) {
           this.homingStage = 1;
           this.stageTimerSec = 0;
         }
       } else if (this.homingStage === 1) {
-        // 2-stage bounce off 5mm
-        this.nozzleX = Math.min(5, this.nozzleX + 40 * dt);
-        this.nozzleY = Math.min(5, this.nozzleY + 40 * dt);
-        this.nozzleZ = Math.min(3, this.nozzleZ + 15 * dt);
-        this.endstopFlags = 0;
-        if (this.stageTimerSec >= 0.25) {
+        this.feedrateMmS = 110;
+        this.nozzleX = Math.max(0, this.nozzleX - 110 * dt);
+        if (this.nozzleX <= 0.1) {
+          this.nozzleX = 0;
+          this.endstopFlags |= EndstopBit.X;
           this.homingStage = 2;
+          this.stageTimerSec = 0;
+        }
+      } else if (this.homingStage === 2) {
+        this.feedrateMmS = 40;
+        if (this.stageTimerSec < 0.16) {
+          this.endstopFlags &= ~EndstopBit.X;
+          this.nozzleX = Math.min(6, this.nozzleX + 42 * dt);
+        } else {
+          this.nozzleX = Math.max(0, this.nozzleX - 24 * dt);
+          if (this.nozzleX <= 0.05) {
+            this.nozzleX = 0;
+            this.endstopFlags |= EndstopBit.X;
+            this.homingStage = 3;
+            this.stageTimerSec = 0;
+          }
+        }
+      } else if (this.homingStage === 3) {
+        this.feedrateMmS = 110;
+        this.nozzleY = Math.max(0, this.nozzleY - 110 * dt);
+        if (this.nozzleY <= 0.1) {
+          this.nozzleY = 0;
+          this.endstopFlags |= EndstopBit.Y;
+          this.homingStage = 4;
+          this.stageTimerSec = 0;
+        }
+      } else if (this.homingStage === 4) {
+        this.feedrateMmS = 40;
+        if (this.stageTimerSec < 0.16) {
+          this.endstopFlags &= ~EndstopBit.Y;
+          this.nozzleY = Math.min(6, this.nozzleY + 42 * dt);
+        } else {
+          this.nozzleY = Math.max(0, this.nozzleY - 24 * dt);
+          if (this.nozzleY <= 0.05) {
+            this.nozzleY = 0;
+            this.endstopFlags |= EndstopBit.Y;
+            this.homingStage = 5;
+            this.stageTimerSec = 0;
+          }
+        }
+      } else if (this.homingStage === 5) {
+        this.feedrateMmS = 45;
+        this.nozzleZ = Math.max(0, this.nozzleZ - 45 * dt);
+        if (this.nozzleZ <= 0.1) {
+          this.nozzleZ = 0;
+          this.endstopFlags |= EndstopBit.Z;
+          this.homingStage = 6;
+          this.stageTimerSec = 0;
         }
       } else {
-        this.nozzleX = Math.max(0, this.nozzleX - 20 * dt);
-        this.nozzleY = Math.max(0, this.nozzleY - 20 * dt);
-        this.nozzleZ = Math.max(0, this.nozzleZ - 10 * dt);
-        if (this.nozzleX <= 0.05 && this.nozzleY <= 0.05 && this.nozzleZ <= 0.05) {
-          this.nozzleX = 0;
-          this.nozzleY = 0;
-          this.nozzleZ = 0;
-          this.endstopFlags = EndstopBit.X | EndstopBit.Y | EndstopBit.Z;
-          this.lifecycleState = SimLifecycleState.PRINTING;
+        this.feedrateMmS = 18;
+        if (this.stageTimerSec < 0.15) {
+          this.endstopFlags &= ~EndstopBit.Z;
+          this.nozzleZ = Math.min(4, this.nozzleZ + 22 * dt);
+        } else {
+          this.nozzleZ = Math.max(0, this.nozzleZ - 14 * dt);
+          if (this.nozzleZ <= 0.05) {
+            this.nozzleX = 0;
+            this.nozzleY = 0;
+            this.nozzleZ = 0;
+            this.feedrateMmS = 0;
+            this.endstopFlags = EndstopBit.X | EndstopBit.Y | EndstopBit.Z;
+            if (this.standaloneHoming) {
+              this.standaloneHoming = false;
+              this.lifecycleState = SimLifecycleState.IDLE;
+              this.playing = false;
+            } else {
+              this.lifecycleState = SimLifecycleState.PRINTING;
+            }
+          }
         }
       }
       return;
@@ -946,9 +1273,12 @@ export class FdmSimulationEngine {
         const cmdIdx = this.cursor;
         const cmd = readCommand(this.program.opcodes, this.program.payloads, this.cursor++);
         if (cmd.opcode === CommandOpcode.HOME) {
+          this.standaloneHoming = false;
           this.lifecycleState = SimLifecycleState.HOMING;
           this.homingStage = 0;
           this.stageTimerSec = 0;
+          this.endstopFlags = 0;
+          this.homingTargetSafeZ = Math.min(this.machine.buildVolumeZMm, Math.max(8, this.nozzleZ + 8));
           return;
         }
         if (cmd.opcode === CommandOpcode.AUTO_BED_LEVEL) {
@@ -974,17 +1304,30 @@ export class FdmSimulationEngine {
         } else if (cmd.opcode === CommandOpcode.SET_LAYER) {
           this.currentLayer = cmd.layerIdx;
         } else if (cmd.opcode === CommandOpcode.COOLDOWN_END) {
-          this.ePos -= 1.5;
-          this.lastDeltaE -= 1.5;
-          this.nozzleZ = Math.min(this.machine.buildVolumeZMm, Math.max(15, this.nozzleZ + 15));
-          this.nozzleX = 12;
-          this.currentSegmentIdx = this.totalSegments;
-          this.lifecycleState = SimLifecycleState.COOLDOWN;
+          this.beginFinishingPhase();
           return;
         } else if (
           cmd.opcode === CommandOpcode.MOVE_EXTRUSION ||
           cmd.opcode === CommandOpcode.MOVE_RAPID
         ) {
+          if (cmd.opcode === CommandOpcode.MOVE_EXTRUSION && cmd.e > 0) {
+            const poly = POLYMER_PROFILES[this.slicerParams.polymer];
+            const effTarget = this.nozzleTempTarget > 0 ? this.nozzleTempTarget : this.slicerParams.nozzleTempC;
+            if (Math.max(effTarget, this.nozzleTempActual) < poly.minMeltNozzleTemp) {
+              this.activeFaultMask |= FaultMask.UNDER_MELT;
+              this.playing = false;
+              this.emitDiagnosticOnce(
+                newDiagnostics,
+                `fault-undermelt-${poly.id}`,
+                'under_melt',
+                'critical',
+                `Sub-Melt Extrusion Blocked (${poly.id})`,
+                `Temperature too low to melt ${poly.id} — increase head temperature above ${poly.minMeltNozzleTemp}°C.`,
+                `Raise Nozzle Temperature above ${poly.minMeltNozzleTemp}°C to resume extrusion.`,
+              );
+              return;
+            }
+          }
           if (cmd.featureType === FeatureTypeCode.PRIME) {
             this.lifecycleState = SimLifecycleState.PRIMING;
           } else {
@@ -1028,18 +1371,32 @@ export class FdmSimulationEngine {
       }
 
       if (!spawnedMove && !this.activeMove && this.program && this.cursor >= this.program.count) {
-        this.ePos -= 1.5;
-        this.lastDeltaE -= 1.5;
-        this.nozzleZ = Math.min(this.machine.buildVolumeZMm, Math.max(15, this.nozzleZ + 15));
-        this.nozzleX = 12;
-        this.currentSegmentIdx = this.totalSegments;
-        this.lifecycleState = SimLifecycleState.COOLDOWN;
+        this.beginFinishingPhase();
         return;
       }
       if (!spawnedMove && !this.activeMove) {
         break;
       }
     }
+  }
+
+  private beginFinishingPhase(): void {
+    this.ePos -= 2.0;
+    this.lastDeltaE -= 2.0;
+    this.nozzleTempTarget = 0;
+    this.bedTempTarget = 0;
+    this.waitForNozzle = false;
+    this.waitForBed = false;
+    this.feedrateMmS = 0;
+    this.volumetricFlowMm3S = 0;
+    this.activeMove = null;
+    this.finishingElapsedSec = 0;
+    this.finishingStartX = this.nozzleX;
+    this.finishingStartY = this.nozzleY;
+    this.finishingStartZ = this.nozzleZ;
+    this.currentSegmentIdx = this.totalSegments;
+    this.activeFaultMask &= ~(FaultMask.OVERHEAT_NOZZLE | FaultMask.OVERHEAT_BED);
+    this.lifecycleState = SimLifecycleState.FINISHING;
   }
 
   private evaluateStepPhysics(

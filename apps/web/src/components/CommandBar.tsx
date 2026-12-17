@@ -15,7 +15,11 @@ import {
   Upload,
 } from 'lucide-react';
 import { strToU8, zipSync } from 'fflate';
-import type { LabScenarioId } from '@lab/protocol';
+import {
+  PRINTER_PROCESS_LABELS,
+  type LabScenarioId,
+  type PrinterProcessType,
+} from '@lab/protocol';
 import { evaluateLabProgress } from '../diagnostics/labEvaluator';
 import {
   buildSanitizedTelemetrySnapshot,
@@ -29,6 +33,10 @@ export const CommandBar = memo(function CommandBar() {
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
 
   const activeLab = useLabStore((s) => s.activeLab);
+  const printerProcess = useLabStore((s) => s.printerProcess);
+  const setPrinterProcess = useLabStore((s) => s.setPrinterProcess);
+  const slsConfig = useLabStore((s) => s.slsConfig);
+  const slaConfig = useLabStore((s) => s.slaConfig);
   const crossOriginIsolated = useLabStore((s) => s.crossOriginIsolated);
   const rendererBackend = useLabStore((s) => s.rendererBackend);
   const playing = useLabStore((s) => s.playing);
@@ -178,13 +186,32 @@ export const CommandBar = memo(function CommandBar() {
               data-testid="lab-selector"
               value={activeLab}
               onChange={(e) => setActiveLab(e.target.value as LabScenarioId)}
-              className="max-w-[120px] sm:max-w-[165px] lg:max-w-[185px] truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:opacity-90 focus:outline-none"
+              className="max-w-[115px] sm:max-w-[150px] lg:max-w-[170px] truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:opacity-90 focus:outline-none"
             >
               {Object.values(LAB_DEFINITIONS).map((def) => (
                 <option key={def.id} value={def.id}>
                   {def.title}
                 </option>
               ))}
+            </select>
+          </label>
+
+          <label className="flex items-center gap-1.5 text-[#71717A]">
+            <span className="hidden lg:inline text-[11px] font-medium">Printer</span>
+            <select
+              aria-label="3D Printer Process"
+              data-testid="printer-process-selector"
+              value={printerProcess}
+              onChange={(e) => setPrinterProcess(e.target.value as PrinterProcessType)}
+              className="max-w-[125px] sm:max-w-[155px] truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)] transition hover:opacity-90 focus:outline-none"
+            >
+              {(Object.entries(PRINTER_PROCESS_LABELS) as [PrinterProcessType, string][]).map(
+                ([procId, label]) => (
+                  <option key={procId} value={procId}>
+                    {label}
+                  </option>
+                ),
+              )}
             </select>
           </label>
         </div>
@@ -244,7 +271,11 @@ export const CommandBar = memo(function CommandBar() {
           >
             <Activity className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden xl:inline font-mono text-[10px]">
-              {Math.round(nozzleTempActual)}/{Math.round(bedTempActual)}°C
+              {printerProcess === 'fdm'
+                ? `${Math.round(nozzleTempActual)}/${Math.round(bedTempActual)}°C`
+                : printerProcess === 'sls'
+                  ? `${slsConfig.laserPowerW}W · ${slsConfig.bedPreheatC}°C`
+                  : `405nm · ${slaConfig.exposureTimeS.toFixed(1)}s`}
             </span>
             {activeFaults.length > 0 && (
               <span className="h-1.5 w-1.5 rounded-full bg-red-500" />

@@ -623,6 +623,7 @@ export function buildGcodeTimeline(
   const travelCountAtSeg = new Uint32Array(segLen);
   let partTotal = 0;
   let supportTotal = 0;
+  let actualSupportTotal = 0;
   let travelTotal = 0;
 
   for (let i = 0; i < segLen; i++) {
@@ -631,6 +632,9 @@ export function buildGcodeTimeline(
       travelTotal += 1;
     } else if (s.isSupportOrAdhesion) {
       supportTotal += 1;
+      if (s.featureType === FeatureTypeCode.SUPPORT) {
+        actualSupportTotal += 1;
+      }
     } else {
       partTotal += 1;
     }
@@ -659,6 +663,7 @@ export function buildGcodeTimeline(
     travelCountAtSeg,
     totalPartBeads: partTotal,
     totalSupportBeads: supportTotal,
+    totalActualSupportBeads: actualSupportTotal,
   };
 }
 

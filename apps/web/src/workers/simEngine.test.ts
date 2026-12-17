@@ -243,24 +243,86 @@ describe('G-code Compiler & FDM Simulation Engine', () => {
     expect(engine.currentSegmentIdx).toBeGreaterThan(0);
   });
 
-  it('triggers overheat melting physics and cold-extrusion lock accurately', () => {
+  it('triggers overheat melting physics during active printing and cold-extrusion lock accurately', () => {
     const engine = new FdmSimulationEngine(DEFAULT_MACHINE_CONFIG, DEFAULT_SLICER_PARAMS);
-    // Cold extrusion blocked below 170C
+    // Cold extrusion blocked below PLA 185C minMeltNozzleTemp
     const coldRes = engine.runExtrudeAction('extrude', 10);
     expect(coldRes.newDiagnostics.some((d) => d.title.includes('Cold Extrusion'))).toBe(true);
+    expect(coldRes.newDiagnostics.some((d) => d.message.includes('Temperature too low to melt PLA'))).toBe(true);
+    expect((engine.activeFaultMask & FaultMask.UNDER_MELT) !== 0).toBe(true);
     expect(engine.ePos).toBe(0);
 
-    // Heating PLA above 230C nozzle & 75C bed triggers meltSeverity > 0 and overheat warnings
-    const hotRes = engine.applyLiveControls({ nozzleTempTarget: 265, bedTempTarget: 95, fanPercent: 50, flowRatePercent: 110 });
+    // Zero false overheat while IDLE even when target is set above threshold
+    engine.applyLiveControls({ nozzleTempTarget: 265, bedTempTarget: 95, fanPercent: 50, flowRatePercent: 110 });
+    expect((engine.activeFaultMask & FaultMask.OVERHEAT_NOZZLE) === 0).toBe(true);
+    expect((engine.activeFaultMask & FaultMask.OVERHEAT_BED) === 0).toBe(true);
+
+    // Load and start print: once nozzle/bed integrate above PLA thresholds in PRINTING, overheat triggers
+    const gcode = buildCalibrationTestGcode({
+      nozzleTempC: 265,
+      bedTempC: 95,
+      fanPercent: 50,
+      autoLevel: false,
+      layers: 3,
+    });
+    const compiled = compileGcodeToCommandBuffer(gcode);
+    const hotParams = { ...DEFAULT_SLICER_PARAMS, nozzleTempC: 265, bedTempC: 95 };
+    engine.loadProgram(compiled, hotParams, DEFAULT_MACHINE_CONFIG, 0, 400);
+    engine.nozzleTempActual = 264;
+    engine.bedTempActual = 94;
+    engine.setPlayback(true, 10);
+    engine.applyLiveControls({ nozzleTempTarget: 265, bedTempTarget: 95, fanPercent: 50, flowRatePercent: 110 });
     expect(engine.meltSeverity).toBeGreaterThan(0.35);
     expect((engine.activeFaultMask & FaultMask.OVERHEAT_NOZZLE) !== 0).toBe(true);
     expect((engine.activeFaultMask & FaultMask.OVERHEAT_BED) !== 0).toBe(true);
-    expect(hotRes.newDiagnostics.length).toBeGreaterThanOrEqual(2);
 
     // Hot extrude emits visible purge bead scaled by flowRatePercent (110%)
     const extRes = engine.runExtrudeAction('extrude', 10);
     expect(engine.ePos).toBeCloseTo(11, 1);
     expect(extRes.newBeads).toHaveLength(1);
+  });
+
+  it('executes continuous 4-stage G28 homing track and transitions finishing cleanly to completed', () => {
+    const engine = new FdmSimulationEngine(DEFAULT_MACHINE_CONFIG, DEFAULT_SLICER_PARAMS);
+    engine.jogAxis('X', 20);
+    engine.jogAxis('Y', -15);
+    engine.jogAxis('Z', -10);
+    const startX = engine.nozzleX;
+    engine.runCalibration('home');
+    // Must not teleport immediately to 0
+    expect(engine.lifecycleState).toBe(SimLifecycleState.HOMING);
+    expect(engine.nozzleX).toBe(startX);
+
+    for (let i = 0; i < 400; i++) {
+      engine.stepFrame(0.05);
+      if (engine.lifecycleState === SimLifecycleState.IDLE) break;
+    }
+    expect(engine.lifecycleState).toBe(SimLifecycleState.IDLE);
+    expect(engine.nozzleX).toBe(0);
+    expect(engine.nozzleY).toBe(0);
+    expect(engine.nozzleZ).toBe(0);
+    expect((engine.endstopFlags & (1 | 2 | 4)) === 7).toBe(true);
+
+    // Valid PLA print completes cleanly through FINISHING -> COMPLETED with zero overheat faults
+    const gcode = buildCalibrationTestGcode({
+      nozzleTempC: 205,
+      bedTempC: 60,
+      fanPercent: 100,
+      autoLevel: false,
+      layers: 2,
+    });
+    const compiled = compileGcodeToCommandBuffer(gcode);
+    const sim = new FdmSimulationEngine(DEFAULT_MACHINE_CONFIG, DEFAULT_SLICER_PARAMS);
+    sim.loadProgram(compiled, DEFAULT_SLICER_PARAMS, DEFAULT_MACHINE_CONFIG, 0, 500);
+    sim.setPlayback(true, 100);
+    for (let i = 0; i < 800; i++) {
+      sim.stepFrame(0.05);
+      if (sim.lifecycleState === SimLifecycleState.COMPLETED) break;
+    }
+    expect(sim.lifecycleState).toBe(SimLifecycleState.COMPLETED);
+    expect(sim.nozzleTempTarget).toBe(0);
+    expect(sim.bedTempTarget).toBe(0);
+    expect((sim.activeFaultMask & (FaultMask.OVERHEAT_NOZZLE | FaultMask.OVERHEAT_BED)) === 0).toBe(true);
   });
 
   it('updates nozzle, bed, and part temps continuously via natural convection when fan is 0%', () => {
@@ -315,5 +377,101 @@ describe('G-code Compiler & FDM Simulation Engine', () => {
     expect(peakPartTemp).toBeGreaterThan(64);
     expect(printEng.heatBuildupSeverity).toBeGreaterThan(0.25);
     expect(diagnostics).toContain('heat_buildup');
+  });
+
+  it('executes SLS piston drop, recoater roller sweep, X-Y laser sinter stages, and scrub sync', () => {
+    const gcode = buildCalibrationTestGcode({
+      nozzleTempC: 205,
+      bedTempC: 60,
+      fanPercent: 100,
+      autoLevel: false,
+      layers: 3,
+    });
+    const compiled = compileGcodeToCommandBuffer(gcode);
+    const engine = new FdmSimulationEngine(DEFAULT_MACHINE_CONFIG, DEFAULT_SLICER_PARAMS);
+    engine.loadProgram(compiled, DEFAULT_SLICER_PARAMS, DEFAULT_MACHINE_CONFIG, 0, 400);
+    engine.setProcessConfig('sls', {
+      material: 'PA12',
+      laserPowerW: 32,
+      bedPreheatC: 172,
+      chamberTempTargetC: 176,
+      recoaterSpeedMmS: 140,
+      scanSpeedMmS: 3500,
+    });
+    engine.setPlayback(true, 10);
+
+    let sawPistonDrop = false;
+    let sawRecoat = false;
+    let sawLaserSinter = false;
+    for (let i = 0; i < 600; i++) {
+      engine.stepFrame(0.05);
+      if (engine.processStage === 1) sawPistonDrop = true;
+      if (engine.processStage === 2) sawRecoat = true;
+      if (engine.processStage === 3 && engine.processActiveFlag === 1) sawLaserSinter = true;
+      if (engine.lifecycleState === SimLifecycleState.COMPLETED) break;
+    }
+
+    expect(sawPistonDrop).toBe(true);
+    expect(sawRecoat).toBe(true);
+    expect(sawLaserSinter).toBe(true);
+    expect(engine.lifecycleState).toBe(SimLifecycleState.COMPLETED);
+    expect(engine.filamentUsedGrams).toBeGreaterThan(0);
+
+    engine.scrubToLayer(1);
+    expect(engine.currentLayer).toBe(1);
+    expect(engine.processZMm).toBeCloseTo(DEFAULT_SLICER_PARAMS.layerHeightMm, 4);
+    expect(engine.recoaterXMm).toBe(-155);
+  });
+
+  it('executes SLA inverted submerge, 405nm UV slice mask exposure, peel lift cycles, and scrub sync', () => {
+    const gcode = buildCalibrationTestGcode({
+      nozzleTempC: 205,
+      bedTempC: 60,
+      fanPercent: 100,
+      autoLevel: false,
+      layers: 3,
+    });
+    const compiled = compileGcodeToCommandBuffer(gcode);
+    const engine = new FdmSimulationEngine(DEFAULT_MACHINE_CONFIG, DEFAULT_SLICER_PARAMS);
+    engine.loadProgram(compiled, DEFAULT_SLICER_PARAMS, DEFAULT_MACHINE_CONFIG, 0, 400);
+    engine.setProcessConfig('sla', undefined, {
+      material: 'STANDARD',
+      exposureTimeS: 2.0,
+      bottomExposureS: 20,
+      liftHeightMm: 6.0,
+      liftSpeedMmS: 65,
+      wavelengthNm: 405,
+      vatTempTargetC: 27,
+      uvHoodClosed: true,
+      uvTestActive: false,
+    });
+    engine.setPlayback(true, 10);
+
+    let sawSubmerge = false;
+    let sawUvExpose = false;
+    let sawPeelLift = false;
+    let exposedLayerZero = false;
+    for (let i = 0; i < 600; i++) {
+      engine.stepFrame(0.05);
+      if (engine.processStage === 4) sawSubmerge = true;
+      if (engine.processStage === 5 && engine.processActiveFlag === 1) {
+        sawUvExpose = true;
+        if (engine.activeMaskLayer === 0) exposedLayerZero = true;
+      }
+      if (engine.processStage === 6) sawPeelLift = true;
+      if (engine.lifecycleState === SimLifecycleState.COMPLETED) break;
+    }
+
+    expect(sawSubmerge).toBe(true);
+    expect(sawUvExpose).toBe(true);
+    expect(exposedLayerZero).toBe(true);
+    expect(sawPeelLift).toBe(true);
+    expect(engine.lifecycleState).toBe(SimLifecycleState.COMPLETED);
+    expect(engine.filamentUsedGrams).toBeGreaterThan(0);
+
+    engine.scrubToLayer(2);
+    expect(engine.currentLayer).toBe(2);
+    expect(engine.activeMaskLayer).toBe(1);
+    expect(engine.processActiveFlag).toBe(0);
   });
 });

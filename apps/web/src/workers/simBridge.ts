@@ -10,11 +10,14 @@ import {
   HeaderSlot,
   isCrossOriginIsolatedCapable,
   type MachineConfig,
+  type PrinterProcessType,
   readSnapshotFromArrays,
   type SabViews,
   type SimRequest,
   type SimResponse,
+  type SlaProcessConfig,
   type SlicerParams,
+  type SlsProcessConfig,
   unpackBeadSegment,
 } from '@lab/protocol';
 import { transientTelemetry } from '../store/useLabStore';
@@ -153,6 +156,15 @@ export class SimWorkerBridge {
       ? snap.heatBuildupSeverity!
       : 0;
     transientTelemetry.lastDeltaE = Number.isFinite(snap.lastDeltaE) ? snap.lastDeltaE! : 0;
+    transientTelemetry.processType = snap.processType ?? 'fdm';
+    transientTelemetry.processStage = snap.processStage ?? 0;
+    transientTelemetry.processActiveFlag = snap.processActiveFlag ?? 0;
+    transientTelemetry.recoaterXMm = snap.recoaterXMm ?? -155;
+    transientTelemetry.recoaterAngle = snap.recoaterAngle ?? 0;
+    transientTelemetry.uvExposureRemS = snap.uvExposureRemS ?? 0;
+    transientTelemetry.processZMm = snap.processZMm ?? 0;
+    transientTelemetry.chamberTempC = snap.chamberTempC ?? 24;
+    transientTelemetry.activeMaskLayer = snap.activeMaskLayer ?? -1;
     if (snap.activeBead) {
       transientTelemetry.activeBead = {
         active: snap.activeBead.active,
@@ -260,6 +272,20 @@ export class SimWorkerBridge {
       requestId: `ext-${Date.now()}`,
       action,
       amountMm,
+    } satisfies SimRequest);
+  }
+
+  public setProcessConfig(
+    processType: PrinterProcessType,
+    slsConfig?: SlsProcessConfig,
+    slaConfig?: SlaProcessConfig,
+  ): void {
+    this.worker.postMessage({
+      type: 'SIM_SET_PROCESS',
+      requestId: 'process',
+      processType,
+      slsConfig,
+      slaConfig,
     } satisfies SimRequest);
   }
 

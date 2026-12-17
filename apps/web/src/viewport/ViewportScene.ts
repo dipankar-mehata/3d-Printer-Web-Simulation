@@ -6,6 +6,8 @@ import {
   type BeadSegment,
   type BedCornerOffsets,
   type CameraPreset,
+  DEFAULT_SLA_CONFIG,
+  DEFAULT_SLS_CONFIG,
   FaultMask,
   type FilamentFinish,
   type GcodeTimeline,
@@ -13,7 +15,11 @@ import {
   type ModelTransform,
   type PolymerId,
   type PostPrintStage,
+  type PrinterProcessType,
+  ProcessStageCode,
   SimLifecycleState,
+  type SlaProcessConfig,
+  type SlsProcessConfig,
 } from '@lab/protocol';
 import {
   createPartOverhangMaterial,
@@ -21,6 +27,8 @@ import {
   POLYMER_COLORS,
 } from './DefectShaders';
 import { ExtrusionPool, SupportExtrusionPool } from './ExtrusionPool';
+import { FinishPostProcessStage, type FinishAnimMode } from './FinishPostProcessStage';
+import { SupportShatterEffect } from './SupportShatterEffect';
 import { SupportTreeMesh } from './SupportTreeMesh';
 import { isSupportOrAdhesionFeature } from '../workers/gcodeCompiler';
 import {
@@ -35,10 +43,22 @@ import {
 import {
   buildProceduralPrinterRig,
   loadPrinterRig,
+  type PrinterPartMetadata,
   type PrinterRigNodes,
   setPrinterFilamentFinish,
   updatePrinterRigKinematics,
 } from './PrinterRig';
+import { PartHoverTracker } from './partHoverTracker';
+import {
+  buildSlsPrinterRig,
+  type SlsRigNodes,
+  updateSlsRigKinematics,
+} from './SlsPrinterRig';
+import {
+  buildSlaPrinterRig,
+  type SlaRigNodes,
+  updateSlaRigKinematics,
+} from './SlaPrinterRig';
 import { transientTelemetry } from '../store/useLabStore';
 
 export interface ViewportCallbacks {
@@ -56,6 +76,9 @@ export interface ViewportCallbacks {
   onTransformChange: (transform: ModelTransform) => void;
   onCameraPresetChange?: (preset: CameraPreset) => void;
   onPostPrintStageSettled?: (nextStage: PostPrintStage) => void;
+  onPartInspectorChange?: (
+    info: { meta: PrinterPartMetadata; clientX: number; clientY: number } | null,
+  ) => void;
 }
 
 function createStudioBackdropTexture(themeMode: 'light' | 'dark' = 'light'): THREE.CanvasTexture {
@@ -91,15 +114,24 @@ export class ViewportScene {
   private clippingGroup: ClippingGroup;
   private clipPlane: THREE.Plane;
 
-  private printerNodes: PrinterRigNodes;
+  private printerNodes: PrinterRigNodes | null = null;
+  private slsNodes: SlsRigNodes | null = null;
+  private slaNodes: SlaRigNodes | null = null;
   private partMesh: THREE.Mesh | null = null;
   private overhangMaterial: OverhangMaterialBundle;
   private extrusionPool: ExtrusionPool;
   private supportExtrusionPool: SupportExtrusionPool;
   private supportTreeMesh: SupportTreeMesh;
+  private supportShatter: SupportShatterEffect;
+  private finishStage: FinishPostProcessStage;
+  private finishStageActive = false;
   private bedMeshOverlay: THREE.Mesh | null = null;
   private keySoftbox: THREE.DirectionalLight;
+  private studioHemi: THREE.HemisphereLight;
+  private fillSoftbox: THREE.DirectionalLight;
+  private rimSoftbox: THREE.DirectionalLight;
   private studioShadowFloor: THREE.Mesh;
+  private highlightedMaterials = new Map<THREE.MeshStandardMaterial, { hex: number; intensity: number }>();
   private backdropTexture: THREE.CanvasTexture | null = null;
   private cooldownSlideProgress = 0;
   private postPrintAnimState: PostPrintStage | 'removing' = 'none';
@@ -107,6 +139,8 @@ export class ViewportScene {
   private partRemovalProgress = 0;
   private activeTimeline: GcodeTimeline | null = null;
   private timelinePrintedMode = false;
+  private liveSlsConfig: SlsProcessConfig = { ...DEFAULT_SLS_CONFIG };
+  private liveSlaConfig: SlaProcessConfig = { ...DEFAULT_SLA_CONFIG };
   private liveRigConfig: {
     nozzleTempTarget: number;
     bedTempTarget: number;
@@ -133,6 +167,7 @@ export class ViewportScene {
 
   private overhangThresholdDeg = 45;
   private bedSizeMm: [number, number] = [220, 220];
+  private printerProcess: PrinterProcessType = 'fdm';
   private currentPreset: CameraPreset = 'isometric';
   private cameraLerpAlpha = 0;
   private targetCamPos = new THREE.Vector3(245, 205, 255);
@@ -147,6 +182,18 @@ export class ViewportScene {
   private activeFilamentFinish: FilamentFinish = 'off-white';
   private fullSliceGeometry: THREE.BufferGeometry | null = null;
   private resizeRafId: number | null = null;
+  private tmpVec3A = new THREE.Vector3();
+  private tmpVec3B = new THREE.Vector3();
+  private tmpQuatA = new THREE.Quaternion();
+
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly pointerNdc = new THREE.Vector2();
+  private readonly hoverTracker = new PartHoverTracker(4000);
+  private hoverHighlightBox: THREE.Box3Helper | null = null;
+  private readonly hoverBoundsBox = new THREE.Box3();
+  private hoverClientPos: { x: number; y: number } | null = null;
+  private lastHoverRaycastMs = 0;
+  private isPointerDragging = false;
 
   private resizeObserver: ResizeObserver;
 
@@ -180,7 +227,7 @@ export class ViewportScene {
     };
 
     // Bright studio softbox lighting rig (pure perceptual neutral + key shadow light)
-    const studioHemi = new THREE.HemisphereLight(0xffffff, 0xd4d4d8, 1.45);
+    this.studioHemi = new THREE.HemisphereLight(0xffffff, 0xd4d4d8, 1.45);
     this.keySoftbox = new THREE.DirectionalLight(0xfffdf9, 1.95);
     this.keySoftbox.position.set(240, 420, 250);
     this.keySoftbox.castShadow = false;
@@ -193,13 +240,13 @@ export class ViewportScene {
     this.keySoftbox.shadow.camera.bottom = -160;
     this.keySoftbox.shadow.bias = -0.0006;
 
-    const fillSoftbox = new THREE.DirectionalLight(0xf4f4f5, 0.85);
-    fillSoftbox.position.set(-260, 220, 180);
+    this.fillSoftbox = new THREE.DirectionalLight(0xf4f4f5, 0.85);
+    this.fillSoftbox.position.set(-260, 220, 180);
 
-    const rimSoftbox = new THREE.DirectionalLight(0xffffff, 0.55);
-    rimSoftbox.position.set(-140, 260, -280);
+    this.rimSoftbox = new THREE.DirectionalLight(0xffffff, 0.55);
+    this.rimSoftbox.position.set(-140, 260, -280);
 
-    this.scene.add(studioHemi, this.keySoftbox, fillSoftbox, rimSoftbox);
+    this.scene.add(this.studioHemi, this.keySoftbox, this.fillSoftbox, this.rimSoftbox);
 
     // Soft studio contact-shadow floor (upgraded to live ShadowMaterial in init() only on WebGPU)
     this.studioShadowFloor = new THREE.Mesh(
@@ -227,9 +274,13 @@ export class ViewportScene {
     this.extrusionPool = new ExtrusionPool(8, this.bedSizeMm, 'part');
     this.supportExtrusionPool = new SupportExtrusionPool(8, this.bedSizeMm);
     this.supportTreeMesh = new SupportTreeMesh(this.bedSizeMm);
+    this.supportShatter = new SupportShatterEffect();
+    this.finishStage = new FinishPostProcessStage();
     this.clippingGroup.add(this.extrusionPool.root);
     this.clippingGroup.add(this.supportExtrusionPool.root);
     this.clippingGroup.add(this.supportTreeMesh.group);
+    this.clippingGroup.add(this.supportShatter.group);
+    this.scene.add(this.finishStage.group);
 
     // Procedural printer rig on frame 1, asynchronously upgraded when .glb completes
     this.printerNodes = buildProceduralPrinterRig(true);
@@ -249,6 +300,167 @@ export class ViewportScene {
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
+
+    this.hoverHighlightBox = new THREE.Box3Helper(this.hoverBoundsBox, 0x38bdf8);
+    this.hoverHighlightBox.visible = false;
+    this.scene.add(this.hoverHighlightBox);
+
+    container.addEventListener('pointermove', this.handleHoverPointerMove);
+    container.addEventListener('pointerleave', this.handleHoverPointerLeave);
+    container.addEventListener('pointerdown', this.handleHoverPointerDown);
+    container.addEventListener('pointerup', this.handleHoverPointerUp);
+    this.orbit.addEventListener('start', this.handleOrbitStart);
+  }
+
+  private handleHoverPointerMove = (e: PointerEvent): void => {
+    this.hoverClientPos = { x: e.clientX, y: e.clientY };
+  };
+
+  private handleHoverPointerLeave = (): void => {
+    this.hoverClientPos = null;
+    this.resetHoverInspector();
+  };
+
+  private handleHoverPointerDown = (): void => {
+    this.isPointerDragging = true;
+    this.resetHoverInspector();
+  };
+
+  private handleHoverPointerUp = (): void => {
+    this.isPointerDragging = false;
+  };
+
+  private handleOrbitStart = (): void => {
+    this.resetHoverInspector();
+  };
+
+  private clearHoverHighlight(): void {
+    for (const [mat, prev] of this.highlightedMaterials.entries()) {
+      mat.emissive.setHex(prev.hex);
+      mat.emissiveIntensity = prev.intensity;
+    }
+    this.highlightedMaterials.clear();
+  }
+
+  private applyHoverHighlight(target: THREE.Object3D): void {
+    this.clearHoverHighlight();
+    target.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        const std = m as THREE.MeshStandardMaterial;
+        if (!std || !std.emissive || this.highlightedMaterials.has(std)) continue;
+        this.highlightedMaterials.set(std, {
+          hex: std.emissive.getHex(),
+          intensity: std.emissiveIntensity ?? 0,
+        });
+        std.emissive.setHex(0x60a5fa);
+        std.emissiveIntensity = Math.max(std.emissiveIntensity ?? 0, 0.22);
+      }
+    });
+  }
+
+  private resetHoverInspector(): void {
+    const res = this.hoverTracker.reset();
+    this.clearHoverHighlight();
+    if (this.hoverHighlightBox) this.hoverHighlightBox.visible = false;
+    if (res.changed) {
+      this.callbacks.onPartInspectorChange?.(null);
+    }
+  }
+
+  public dismissHoverInspector(): void {
+    const res = this.hoverTracker.dismiss();
+    this.clearHoverHighlight();
+    if (this.hoverHighlightBox) this.hoverHighlightBox.visible = false;
+    if (res.changed) {
+      this.callbacks.onPartInspectorChange?.(null);
+    }
+  }
+
+  private getActiveRigRoot(): THREE.Group | null {
+    if (this.printerProcess === 'sls') return this.slsNodes?.root ?? null;
+    if (this.printerProcess === 'sla') return this.slaNodes?.root ?? null;
+    return this.printerNodes?.root ?? null;
+  }
+
+  private findTaggedPart(
+    obj: THREE.Object3D,
+    rigRoot: THREE.Object3D,
+  ): { meta: PrinterPartMetadata; node: THREE.Object3D } | null {
+    let cur: THREE.Object3D | null = obj;
+    let firstMeta: PrinterPartMetadata | null = null;
+    let topNode: THREE.Object3D | null = null;
+    while (cur && cur !== rigRoot) {
+      const m = (cur.userData?.partInfo ?? cur.userData?.partMeta) as PrinterPartMetadata | undefined;
+      if (m) {
+        if (!firstMeta) {
+          firstMeta = m;
+          topNode = cur;
+        } else if (m.id === firstMeta.id) {
+          topNode = cur;
+        }
+      }
+      cur = cur.parent;
+    }
+    if (firstMeta && topNode) {
+      return { meta: firstMeta, node: topNode };
+    }
+    return null;
+  }
+
+  private updatePartHoverRaycast(nowMs: number): void {
+    if (nowMs - this.lastHoverRaycastMs < 100) return;
+    this.lastHoverRaycastMs = nowMs;
+
+    const rigRoot = this.getActiveRigRoot();
+    if (!rigRoot || !rigRoot.visible || this.isPointerDragging || !this.hoverClientPos || !this.orbit.enabled) {
+      return;
+    }
+
+    const rect = this.container.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return;
+
+    this.pointerNdc.x = ((this.hoverClientPos.x - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((this.hoverClientPos.y - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+
+    const hits = this.raycaster.intersectObject(rigRoot, true);
+    let tagged: { meta: PrinterPartMetadata; node: THREE.Object3D } | null = null;
+    for (const h of hits) {
+      if (!h.object.visible) continue;
+      tagged = this.findTaggedPart(h.object, rigRoot);
+      if (tagged) break;
+    }
+
+    const res = this.hoverTracker.update(
+      nowMs,
+      tagged?.meta ?? null,
+      tagged?.node ?? null,
+      this.hoverClientPos.x,
+      this.hoverClientPos.y,
+    );
+    if (this.hoverHighlightBox) {
+      if (res.active?.object) {
+        this.hoverBoundsBox.setFromObject(res.active.object);
+        this.hoverHighlightBox.visible = !this.hoverBoundsBox.isEmpty();
+      } else {
+        this.hoverHighlightBox.visible = false;
+      }
+    }
+    if (res.changed) {
+      if (res.active?.object) {
+        this.applyHoverHighlight(res.active.object);
+      } else {
+        this.clearHoverHighlight();
+      }
+      this.callbacks.onPartInspectorChange?.(
+        res.active
+          ? { meta: res.active.meta, clientX: res.active.clientX, clientY: res.active.clientY }
+          : null,
+      );
+    }
   }
 
   private handleContextLost = (e: Event): void => {
@@ -332,10 +544,12 @@ export class ViewportScene {
 
     // Load Meshopt-compressed .glb rig asynchronously (keeps procedural fallback if missing)
     void loadPrinterRig().then((loaded) => {
-      if (this.disposed) return;
+      if (this.disposed || this.printerProcess !== 'fdm') return;
       if (loaded.source === 'glb') {
-        this.scene.remove(this.printerNodes.root);
-        this.printerNodes.dynamicFilament?.dispose();
+        if (this.printerNodes) {
+          this.scene.remove(this.printerNodes.root);
+          this.printerNodes.dispose();
+        }
         this.printerNodes = loaded.nodes;
         setPrinterFilamentFinish(this.printerNodes, this.activeFilamentFinish);
         this.scene.add(this.printerNodes.root);
@@ -448,36 +662,19 @@ export class ViewportScene {
         this.fpsLastSampleMs = nowMs;
       }
 
-      if (this.cameraLerpAlpha > 0) {
-        if (this.currentPreset === 'nozzle') {
-          const nx = transientTelemetry.nozzlePoseMm[0] - this.bedSizeMm[0] * 0.5;
-          const ny = Math.max(0, transientTelemetry.nozzlePoseMm[2]);
-          const nz = this.bedSizeMm[1] * 0.5 - transientTelemetry.nozzlePoseMm[1];
-          this.targetCamLook.set(nx, ny + 4, nz);
-          this.targetCamPos.set(nx + 40, ny + 24, nz + 46);
-        }
-        const alpha = Math.min(1, dtSec * 6.5);
-        this.camera.position.lerp(this.targetCamPos, alpha);
-        this.orbit.target.lerp(this.targetCamLook, alpha);
-        if (
-          this.currentPreset !== 'nozzle' &&
-          this.camera.position.distanceTo(this.targetCamPos) < 0.5
-        ) {
-          this.cameraLerpAlpha = 0;
-        }
-      }
-
       this.callbacks.onPreRender?.(dtSec);
 
-      // Compute post-print BedCarriage_Y slide forward & support cleanup / part removal animations
+      // Compute post-print support glass-shatter & part removal animations
       if (this.postPrintAnimState === 'cleaning') {
-        this.supportCleanupProgress = Math.min(1, this.supportCleanupProgress + dtSec * 0.9);
-        const t = this.supportCleanupProgress;
-        const liftY = t * t * 48;
-        const scale = Math.max(0.25, 1 - t * 0.35);
-        const opacity = Math.max(0, 1 - t * 1.1);
-        this.supportExtrusionPool.setDetachAnimation(liftY, scale, opacity);
-        if (this.supportCleanupProgress >= 1) {
+        this.supportCleanupProgress += dtSec;
+        const done = this.supportShatter.step(dtSec);
+        if (this.supportCleanupProgress >= 0.12) {
+          this.supportExtrusionPool.clear();
+        } else {
+          const pulse = Math.max(0.25, 1 - this.supportCleanupProgress / 0.12);
+          this.supportExtrusionPool.setDetachAnimation(0, 1, pulse);
+        }
+        if (done) {
           this.supportExtrusionPool.clear();
           this.postPrintAnimState = 'cleaned';
           this.callbacks.onPostPrintStageSettled?.('cleaned');
@@ -495,7 +692,10 @@ export class ViewportScene {
           this.supportExtrusionPool.clear();
           this.callbacks.onPostPrintStageSettled?.('none');
         }
-      } else if (transientTelemetry.lifecycleState === SimLifecycleState.COMPLETED) {
+      } else if (
+        transientTelemetry.lifecycleState === SimLifecycleState.COMPLETED ||
+        transientTelemetry.lifecycleState === SimLifecycleState.FINISHING
+      ) {
         this.cooldownSlideProgress = Math.min(1, this.cooldownSlideProgress + dtSec * 0.9);
       } else if (this.postPrintAnimState === 'none') {
         this.cooldownSlideProgress = 0;
@@ -509,48 +709,207 @@ export class ViewportScene {
         this.timelinePrintedMode ||
         isActivelyPrinting ||
         transientTelemetry.lifecycleState === SimLifecycleState.PAUSED ||
+        transientTelemetry.lifecycleState === SimLifecycleState.FINISHING ||
         transientTelemetry.lifecycleState === SimLifecycleState.COMPLETED ||
         transientTelemetry.lifecycleState === SimLifecycleState.COOLDOWN;
 
-      // Update printer rig kinematics, leadscrews, corner knobs, bed tilt, LCD, PTFE & spool spin
-      updatePrinterRigKinematics(
-        this.printerNodes,
-        transientTelemetry.nozzlePoseMm,
-        transientTelemetry.fanRpm,
-        transientTelemetry.ePosMm,
-        transientTelemetry.endstopFlags,
-        dtSec,
-        transientTelemetry.nozzleTempActual,
-        {
-          nozzleTempTarget:
-            transientTelemetry.lifecycleState === SimLifecycleState.IDLE &&
-            transientTelemetry.nozzleTempTarget === 0
-              ? this.liveRigConfig.nozzleTempTarget
-              : transientTelemetry.nozzleTempTarget,
-          bedTempActual: transientTelemetry.bedTempActual,
-          bedTempTarget:
-            transientTelemetry.lifecycleState === SimLifecycleState.IDLE &&
-            transientTelemetry.bedTempTarget === 0
-              ? this.liveRigConfig.bedTempTarget
-              : transientTelemetry.bedTempTarget,
-          fanPercent:
-            transientTelemetry.lifecycleState === SimLifecycleState.IDLE
-              ? this.liveRigConfig.fanPercent
-              : transientTelemetry.fanPercent,
-          statusLabel: LIFECYCLE_LABELS[transientTelemetry.lifecycleState] ?? 'READY',
-          bedCornerOffsets: this.liveRigConfig.bedCornerOffsets,
-          zOffsetMm: this.liveRigConfig.zOffsetMm,
-          bedPresentationSlideZMm: slideZMm,
-        },
-      );
+      // Hide active 3D printer rig on printer-free Finish Page; keep centered on inspection stage
+      if (this.finishStageActive) {
+        const rigRoot = this.getActiveRigRoot();
+        if (rigRoot) rigRoot.visible = false;
+        this.studioShadowFloor.visible = false;
+        if (this.finishStage.isAnimating()) {
+          this.finishStage.step(dtSec, this.clippingGroup);
+        } else {
+          this.clippingGroup.position.set(0, 0, 0);
+          this.clippingGroup.rotation.set(0, 0, 0);
+        }
+        if (this.cameraLerpAlpha > 0) {
+          const alpha = Math.min(1, dtSec * 6.5);
+          this.camera.position.lerp(this.targetCamPos, alpha);
+          this.orbit.target.lerp(this.targetCamLook, alpha);
+          if (this.camera.position.distanceTo(this.targetCamPos) < 0.5) {
+            this.cameraLerpAlpha = 0;
+          }
+        }
+        this.tmpVec3B.set(0, 0.25, 0);
+      } else {
+        const rigRoot = this.getActiveRigRoot();
+        if (rigRoot) rigRoot.visible = true;
+        this.studioShadowFloor.visible = true;
+      }
 
-      // Keep clippingGroup (PEI contents, STL, partPool, supportPool) synchronized with BedCarriage_Y transform!
-      this.clippingGroup.position.copy(this.printerNodes.bedCarriageY.position);
-      this.clippingGroup.rotation.copy(this.printerNodes.bedCarriageY.rotation);
-      if (this.bedMeshOverlay) {
-        this.bedMeshOverlay.position.copy(this.printerNodes.bedCarriageY.position);
-        this.bedMeshOverlay.position.y += 0.25;
-        this.bedMeshOverlay.rotation.copy(this.printerNodes.bedCarriageY.rotation);
+      // Update active rig kinematics (FDM vs SLS vs SLA) when in active Printer View
+      if (!this.finishStageActive && this.printerProcess === 'sla' && this.slaNodes) {
+        const uvActive = transientTelemetry.processActiveFlag === 1 || this.liveSlaConfig.uvTestActive;
+        const slaStatus =
+          transientTelemetry.processStage === ProcessStageCode.SLA_SUBMERGE
+            ? 'SUBMERGE TO LAYER'
+            : transientTelemetry.processStage === ProcessStageCode.SLA_EXPOSE_UV
+              ? 'UV 405NM EXPOSURE'
+              : transientTelemetry.processStage === ProcessStageCode.SLA_PEEL_LIFT
+                ? 'PEEL & RESIN REFLOW'
+                : LIFECYCLE_LABELS[transientTelemetry.lifecycleState] ?? 'READY';
+        const plateZ =
+          transientTelemetry.lifecycleState === SimLifecycleState.IDLE &&
+          transientTelemetry.processZMm <= 1
+            ? 45
+            : Math.max(0.5, transientTelemetry.processZMm);
+        const maskIdx =
+          transientTelemetry.activeMaskLayer >= 0
+            ? transientTelemetry.activeMaskLayer
+            : this.liveSlaConfig.uvTestActive
+              ? 0
+              : -1;
+        updateSlaRigKinematics(this.slaNodes, {
+          plateBottomYMm: plateZ,
+          uvActive,
+          uvHoodClosed: this.liveSlaConfig.uvHoodClosed,
+          timeline: this.activeTimeline,
+          maskLayerIdx: maskIdx,
+          exposureS: this.liveSlaConfig.exposureTimeS,
+          bottomExposureS: this.liveSlaConfig.bottomExposureS,
+          vatTempActualC: transientTelemetry.bedTempActual,
+          vatTempTargetC: this.liveSlaConfig.vatTempTargetC,
+          currentLayer: transientTelemetry.currentLayer,
+          totalLayers: transientTelemetry.totalLayers,
+          statusLabel: slaStatus,
+        });
+        this.slaNodes.root.updateMatrixWorld(true);
+        this.slaNodes.buildPlateUndersideAnchor.getWorldPosition(this.tmpVec3A);
+        this.clippingGroup.position.copy(this.tmpVec3A);
+        this.clippingGroup.rotation.set(Math.PI, 0, 0);
+        if (this.cameraLerpAlpha > 0) {
+          if (this.currentPreset === 'nozzle') {
+            this.targetCamLook.set(0, 12, 0);
+            this.targetCamPos.set(145, 78, 168);
+          }
+          const alpha = Math.min(1, dtSec * 6.5);
+          this.camera.position.lerp(this.targetCamPos, alpha);
+          this.orbit.target.lerp(this.targetCamLook, alpha);
+          if (this.currentPreset !== 'nozzle' && this.camera.position.distanceTo(this.targetCamPos) < 0.5) {
+            this.cameraLerpAlpha = 0;
+          }
+        }
+        this.tmpVec3B.set(0, 0.5, 0);
+      } else if (!this.finishStageActive && this.printerProcess === 'sls' && this.slsNodes) {
+        const slsStatus =
+          transientTelemetry.processStage === ProcessStageCode.SLS_PISTON_DROP
+            ? 'PISTON INDEXING'
+            : transientTelemetry.processStage === ProcessStageCode.SLS_RECOAT
+              ? 'RECOATER SWEEPING'
+              : transientTelemetry.processStage === ProcessStageCode.SLS_SINTER
+                ? 'LASER SINTERING'
+                : LIFECYCLE_LABELS[transientTelemetry.lifecycleState] ?? 'READY';
+        updateSlsRigKinematics(this.slsNodes, {
+          targetXMm: transientTelemetry.nozzlePoseMm[0],
+          targetYMm: transientTelemetry.nozzlePoseMm[1],
+          pistonDropMm: transientTelemetry.processZMm,
+          recoaterXMm: transientTelemetry.recoaterXMm,
+          recoaterAngle: transientTelemetry.recoaterAngle,
+          processStage: transientTelemetry.processStage,
+          laserActive: transientTelemetry.processActiveFlag === 1,
+          chamberActualC: transientTelemetry.nozzleTempActual,
+          chamberTargetC: this.liveSlsConfig.chamberTempTargetC,
+          bedPreheatActualC: transientTelemetry.bedTempActual,
+          bedPreheatTargetC: this.liveSlsConfig.bedPreheatC,
+          laserPowerW: this.liveSlsConfig.laserPowerW,
+          scanSpeedMmS: this.liveSlsConfig.scanSpeedMmS,
+          statusLabel: slsStatus,
+          dtSec,
+          materialId: this.liveSlsConfig.material,
+          isPaused: transientTelemetry.lifecycleState === SimLifecycleState.PAUSED,
+        });
+        this.slsNodes.root.updateMatrixWorld(true);
+        this.slsNodes.pistonBedTopAnchor.getWorldPosition(this.tmpVec3A);
+        this.clippingGroup.position.copy(this.tmpVec3A);
+        this.clippingGroup.rotation.set(0, 0, 0);
+        if (this.cameraLerpAlpha > 0) {
+          if (this.currentPreset === 'nozzle') {
+            this.targetCamLook.set(
+              THREE.MathUtils.clamp(transientTelemetry.nozzlePoseMm[0], 0, 220) - 110,
+              2,
+              110 - THREE.MathUtils.clamp(transientTelemetry.nozzlePoseMm[1], 0, 220),
+            );
+            this.targetCamPos.set(
+              this.targetCamLook.x + 55,
+              58,
+              this.targetCamLook.z + 65,
+            );
+          }
+          const alpha = Math.min(1, dtSec * 6.5);
+          this.camera.position.lerp(this.targetCamPos, alpha);
+          this.orbit.target.lerp(this.targetCamLook, alpha);
+          if (this.currentPreset !== 'nozzle' && this.camera.position.distanceTo(this.targetCamPos) < 0.5) {
+            this.cameraLerpAlpha = 0;
+          }
+        }
+        this.tmpVec3B.set(
+          THREE.MathUtils.clamp(transientTelemetry.nozzlePoseMm[0], 0, 220) - 110,
+          0.25,
+          110 - THREE.MathUtils.clamp(transientTelemetry.nozzlePoseMm[1], 0, 220),
+        );
+      } else if (!this.finishStageActive && this.printerNodes) {
+        updatePrinterRigKinematics(
+          this.printerNodes,
+          transientTelemetry.nozzlePoseMm,
+          transientTelemetry.fanRpm,
+          transientTelemetry.ePosMm,
+          transientTelemetry.endstopFlags,
+          dtSec,
+          transientTelemetry.nozzleTempActual,
+          {
+            nozzleTempTarget:
+              transientTelemetry.lifecycleState === SimLifecycleState.IDLE &&
+              transientTelemetry.nozzleTempTarget === 0
+                ? this.liveRigConfig.nozzleTempTarget
+                : transientTelemetry.nozzleTempTarget,
+            bedTempActual: transientTelemetry.bedTempActual,
+            bedTempTarget:
+              transientTelemetry.lifecycleState === SimLifecycleState.IDLE &&
+              transientTelemetry.bedTempTarget === 0
+                ? this.liveRigConfig.bedTempTarget
+                : transientTelemetry.bedTempTarget,
+            fanPercent:
+              transientTelemetry.lifecycleState === SimLifecycleState.IDLE
+                ? this.liveRigConfig.fanPercent
+                : transientTelemetry.fanPercent,
+            statusLabel: LIFECYCLE_LABELS[transientTelemetry.lifecycleState] ?? 'READY',
+            bedCornerOffsets: this.liveRigConfig.bedCornerOffsets,
+            zOffsetMm: this.liveRigConfig.zOffsetMm,
+            bedPresentationSlideZMm: slideZMm,
+          },
+        );
+        this.printerNodes.root.updateMatrixWorld(true);
+
+        // Lock Nozzle camera & world-space molten glow onto exact brass nozzle tip world coordinate
+        this.printerNodes.nozzleTipAnchor.getWorldPosition(this.tmpVec3B);
+        if (this.cameraLerpAlpha > 0) {
+          if (this.currentPreset === 'nozzle') {
+            this.targetCamLook.set(this.tmpVec3B.x, this.tmpVec3B.y + 4, this.tmpVec3B.z);
+            this.targetCamPos.set(this.tmpVec3B.x + 40, this.tmpVec3B.y + 24, this.tmpVec3B.z + 46);
+          }
+          const alpha = Math.min(1, dtSec * 6.5);
+          this.camera.position.lerp(this.targetCamPos, alpha);
+          this.orbit.target.lerp(this.targetCamLook, alpha);
+          if (
+            this.currentPreset !== 'nozzle' &&
+            this.camera.position.distanceTo(this.targetCamPos) < 0.5
+          ) {
+            this.cameraLerpAlpha = 0;
+          }
+        }
+
+        // Keep clippingGroup (PEI contents, STL, partPool, supportPool) locked with BedTiltGroup transform
+        this.printerNodes.bedTiltGroup.getWorldPosition(this.tmpVec3A);
+        this.printerNodes.bedTiltGroup.getWorldQuaternion(this.tmpQuatA);
+        this.clippingGroup.position.copy(this.tmpVec3A);
+        this.clippingGroup.quaternion.copy(this.tmpQuatA);
+        if (this.bedMeshOverlay) {
+          this.bedMeshOverlay.position.copy(this.tmpVec3A);
+          this.bedMeshOverlay.position.y += 0.25;
+          this.bedMeshOverlay.quaternion.copy(this.tmpQuatA);
+        }
       }
 
       // Advance monotonic timeline drawRange smoothly without overwriting/duplicating vertices
@@ -560,6 +919,7 @@ export class ViewportScene {
           transientTelemetry.sagSeverity,
         );
         const revealSegs =
+          transientTelemetry.lifecycleState === SimLifecycleState.FINISHING ||
           transientTelemetry.lifecycleState === SimLifecycleState.COMPLETED ||
           transientTelemetry.lifecycleState === SimLifecycleState.COOLDOWN
             ? this.activeTimeline.segments.length
@@ -580,15 +940,19 @@ export class ViewportScene {
 
       // Sync active molten bead strictly to active pool (part vs support) right under brass nozzle tip
       const activeIsSupport = isSupportOrAdhesionFeature(transientTelemetry.activeBead.featureType);
-      this.extrusionPool.setHotNozzleState(
-        transientTelemetry.nozzlePoseMm,
+      const hotActive =
+        this.printerProcess === 'sls'
+          ? isActivelyPrinting && transientTelemetry.processActiveFlag === 1
+          : isActivelyPrinting;
+      this.extrusionPool.setHotNozzleStateWorld(
+        this.tmpVec3B,
         transientTelemetry.simTimeSec,
-        isActivelyPrinting,
+        hotActive,
       );
-      this.supportExtrusionPool.setHotNozzleState(
-        transientTelemetry.nozzlePoseMm,
+      this.supportExtrusionPool.setHotNozzleStateWorld(
+        this.tmpVec3B,
         transientTelemetry.simTimeSec,
-        isActivelyPrinting,
+        hotActive,
       );
       this.extrusionPool.updateActiveBead(
         transientTelemetry.activeBead,
@@ -625,6 +989,7 @@ export class ViewportScene {
       }
 
       this.orbit.update();
+      this.updatePartHoverRaycast(nowMs);
       this.renderer.render(this.scene, this.camera);
       this.rafId = requestAnimationFrame(tick);
     };
@@ -874,14 +1239,140 @@ export class ViewportScene {
       this.scene.background = new THREE.Color(mode === 'dark' ? 0x12151c : 0xf2f3f6);
     }
     this.supportTreeMesh.setThemeMode(mode);
-    this.keySoftbox.intensity = mode === 'dark' ? 2.15 : 1.95;
+    this.finishStage.setThemeMode(mode);
+    if (mode === 'dark') {
+      this.studioHemi.intensity = 1.25;
+      this.keySoftbox.intensity = 2.2;
+      this.fillSoftbox.intensity = 1.05;
+      this.rimSoftbox.intensity = 0.85;
+    } else {
+      this.studioHemi.intensity = 1.45;
+      this.keySoftbox.intensity = 1.95;
+      this.fillSoftbox.intensity = 0.85;
+      this.rimSoftbox.intensity = 0.55;
+    }
+    const floorMat = this.studioShadowFloor.material as THREE.MeshBasicMaterial;
+    floorMat.opacity = mode === 'dark' ? 0.24 : 0.055;
+  }
+
+  public setFinishStageActive(
+    active: boolean,
+    opts?: { slsPowderCleared?: boolean; slaUvCured?: boolean },
+  ): void {
+    const wasActive = this.finishStageActive;
+    this.finishStageActive = active;
+    if (active) {
+      this.resetHoverInspector();
+    }
+    this.finishStage.syncState(active, {
+      printerProcess: this.printerProcess,
+      slsPowderCleared: Boolean(opts?.slsPowderCleared),
+    });
+    if (active && !wasActive) {
+      this.targetCamLook.set(0, 18, 0);
+      this.targetCamPos.set(126, 86, 138);
+      this.cameraLerpAlpha = 1;
+    } else if (!active && wasActive) {
+      const rigRoot = this.getActiveRigRoot();
+      if (rigRoot) rigRoot.visible = true;
+      this.studioShadowFloor.visible = true;
+      this.targetCamLook.set(0, 38, 0);
+      this.targetCamPos.set(245, 205, 255);
+      this.cameraLerpAlpha = 1;
+    }
+    if (this.printerProcess === 'sla' && opts?.slaUvCured) {
+      this.extrusionPool.setFilamentFinish('off-white');
+    }
+  }
+
+  public startFinishPostProcess(
+    mode: Exclude<FinishAnimMode, 'none'>,
+    onDone: () => void,
+  ): void {
+    if (!this.finishStageActive) {
+      this.setFinishStageActive(true, { slsPowderCleared: false });
+    }
+    this.finishStage.startAnimation(mode, () => {
+      onDone();
+    });
+  }
+
+  private disposeActiveRig(): void {
+    if (this.printerNodes) {
+      this.scene.remove(this.printerNodes.root);
+      this.printerNodes.dispose();
+      this.printerNodes = null;
+    }
+    if (this.slsNodes) {
+      this.scene.remove(this.slsNodes.root);
+      this.slsNodes.dispose();
+      this.slsNodes = null;
+    }
+    if (this.slaNodes) {
+      this.scene.remove(this.slaNodes.root);
+      this.slaNodes.dispose();
+      this.slaNodes = null;
+    }
+  }
+
+  public setPrinterProcess(process: PrinterProcessType): void {
+    if (this.printerProcess === process) return;
+    this.resetHoverInspector();
+    this.printerProcess = process;
+    this.disposeActiveRig();
+
+    if (process === 'sls') {
+      this.slsNodes = buildSlsPrinterRig();
+      this.scene.add(this.slsNodes.root);
+      this.extrusionPool.setFilamentFinish('charcoal');
+      this.supportExtrusionPool.setFilamentFinish('cool-gray');
+    } else if (process === 'sla') {
+      this.slaNodes = buildSlaPrinterRig();
+      this.scene.add(this.slaNodes.root);
+      this.extrusionPool.setFilamentFinish('cool-gray');
+      this.supportExtrusionPool.setFilamentFinish('off-white');
+      this.targetCamLook.set(0, 62, 0);
+      this.targetCamPos.set(225, 165, 250);
+      this.cameraLerpAlpha = 1;
+    } else {
+      this.printerNodes = buildProceduralPrinterRig(true);
+      setPrinterFilamentFinish(this.printerNodes, this.activeFilamentFinish);
+      this.extrusionPool.setFilamentFinish(this.activeFilamentFinish);
+      this.supportExtrusionPool.setFilamentFinish(this.activeFilamentFinish);
+      this.scene.add(this.printerNodes.root);
+    }
+
+    this.postPrintAnimState = 'none';
+    this.cooldownSlideProgress = 0;
+    this.supportCleanupProgress = 0;
+    this.partRemovalProgress = 0;
+    this.clippingGroup.position.set(0, 0, 0);
+    this.clippingGroup.rotation.set(0, 0, 0);
+    this.extrusionPool.clear();
+    this.supportExtrusionPool.clear();
+    this.extrusionPool.resetDefectArtifacts();
+    this.supportExtrusionPool.resetDefectArtifacts();
+    this.syncPresentationSuppression();
+    this.setCameraPreset('isometric');
+  }
+
+  public setLiveSlsConfig(cfg: SlsProcessConfig): void {
+    this.liveSlsConfig = { ...cfg };
+  }
+
+  public setLiveSlaConfig(cfg: SlaProcessConfig): void {
+    this.liveSlaConfig = { ...cfg };
   }
 
   public setFilamentFinish(finish: FilamentFinish): void {
     this.activeFilamentFinish = finish;
-    this.extrusionPool.setFilamentFinish(finish);
-    this.supportExtrusionPool.setFilamentFinish(finish);
-    setPrinterFilamentFinish(this.printerNodes, finish);
+    if (this.printerProcess === 'fdm') {
+      this.extrusionPool.setFilamentFinish(finish);
+      this.supportExtrusionPool.setFilamentFinish(finish);
+    }
+    if (this.printerNodes) {
+      setPrinterFilamentFinish(this.printerNodes, finish);
+    }
   }
 
   public setLiveRigControls(cfg: {
@@ -908,7 +1399,10 @@ export class ViewportScene {
     this.extrusionPool.loadTimeline(timeline, flags);
     this.supportExtrusionPool.loadTimeline(timeline, flags);
     this.syncPresentationSuppression();
-    return { hasSupportsOrAdhesion: timeline.totalSupportBeads > 0 };
+    return {
+      hasSupportsOrAdhesion:
+        (timeline.totalActualSupportBeads ?? 0) > 0,
+    };
   }
 
   public beginPrintTimeline(): void {
@@ -926,8 +1420,20 @@ export class ViewportScene {
     this.syncPresentationSuppression();
   }
 
-  public startCleanupSupports(): void {
-    if (this.supportExtrusionPool.getTotalBeadCount() === 0) {
+  public startCleanupSupports(supportsEnabled = true): void {
+    if (!supportsEnabled || this.supportExtrusionPool.getTotalBeadCount() === 0) {
+      this.supportShatter.stop();
+      this.postPrintAnimState = 'cleaned';
+      this.callbacks.onPostPrintStageSettled?.('cleaned');
+      return;
+    }
+    const started = this.supportShatter.startFromTimeline(
+      this.activeTimeline,
+      this.bedSizeMm,
+      supportsEnabled,
+    );
+    if (!started) {
+      this.supportShatter.stop();
       this.postPrintAnimState = 'cleaned';
       this.callbacks.onPostPrintStageSettled?.('cleaned');
       return;
@@ -937,6 +1443,12 @@ export class ViewportScene {
   }
 
   public startRemoveFinishedPart(): void {
+    this.supportShatter.stop();
+    this.finishStage.syncState(false, {
+      printerProcess: this.printerProcess,
+      slsPowderCleared: false,
+    });
+    this.finishStageActive = false;
     this.postPrintAnimState = 'removing';
     this.partRemovalProgress = 0;
   }
@@ -1174,18 +1686,26 @@ export class ViewportScene {
       cancelAnimationFrame(this.resizeRafId);
     }
     this.resizeObserver.disconnect();
+    this.container.removeEventListener('pointermove', this.handleHoverPointerMove);
+    this.container.removeEventListener('pointerleave', this.handleHoverPointerLeave);
+    this.container.removeEventListener('pointerdown', this.handleHoverPointerDown);
+    this.container.removeEventListener('pointerup', this.handleHoverPointerUp);
+    this.orbit.removeEventListener('start', this.handleOrbitStart);
+    this.hoverHighlightBox?.geometry.dispose();
+    (this.hoverHighlightBox?.material as THREE.Material | undefined)?.dispose();
     if (this.canvasEl) {
       this.canvasEl.removeEventListener('webglcontextlost', this.handleContextLost);
       this.canvasEl.removeEventListener('webglcontextrestored', this.handleContextRestored);
     }
     this.orbit.dispose();
     this.transformControls.dispose();
-    this.printerNodes.dynamicFilament?.dispose();
-    this.printerNodes.lcdController?.dispose();
+    this.disposeActiveRig();
     this.backdropTexture?.dispose();
     this.extrusionPool.dispose();
     this.supportExtrusionPool.dispose();
     this.supportTreeMesh.dispose();
+    this.supportShatter.dispose();
+    this.finishStage.dispose();
     if (this.fullSliceGeometry && this.fullSliceGeometry !== this.partMesh?.geometry) {
       this.fullSliceGeometry.dispose();
     }

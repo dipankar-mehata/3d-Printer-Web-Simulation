@@ -10,49 +10,49 @@ interface TutorialStep {
 
 const STEPS: TutorialStep[] = [
   {
-    title: 'Dual-Viewport Architecture (Model Studio vs. 3D Printer)',
+    title: 'Dual-Viewport Architecture & Draggable PiP',
     targetTestId: 'model-studio-pane',
-    body: 'Left/Top is the 3D Model & Slicer Studio; Right/Bottom is the live 3D Printer Simulation. Maximize either viewport anytime to inspect full-screen with a floating live Picture-in-Picture (PiP) window.',
+    body: 'Left/Top is 3D Model & Slicer Studio; Right/Bottom is the live 3D Printer Simulation. Maximize either viewport anytime to get a compact, freely draggable Picture-in-Picture (PiP) preview.',
   },
   {
-    title: 'Create, Import, or Select Default 3D Models',
+    title: 'Multi-Process Printer Selector (FDM, SLS, SLA)',
+    targetTestId: 'printer-process-selector',
+    body: 'Switch seamlessly between FDM (Filament), SLS (Laser Powder), and SLA (405 nm UV Resin) rigs with dedicated process materials, kinematics, and post-processing workflows.',
+  },
+  {
+    title: 'Create Models, Heavy STL Import & Defaults',
     targetTestId: 'model-source-tabs',
-    body: 'Switch between Default benchmark models, the Parametric Model Creator (Cube, Cylinder, Cone, Sphere, Arch, Bracket), or Import your own .stl, .obj, .3mf, or .glb/.gltf files.',
+    body: 'Build multi-object Solid/Hole CSG assemblies in Create, drop massive multi-hundred-thousand-triangle .stl/.obj/.3mf/.glb files via off-thread parsing, or choose curated benchmark parts.',
   },
   {
-    title: 'Material & Real-Time Layer Height Engine',
+    title: 'Process Materials & Real-Time Layer Height',
     targetTestId: 'layer-height-slider',
-    body: 'Choose PLA, PETG, or ABS and adjust Layer Height (0.08–0.36 mm). Finer layers increase smoothness & strength; thicker layers speed up printing and visibly thicken each bead.',
+    body: 'Select process materials (PLA/PETG/ABS, PA12/AlSi10Mg/Ti6Al4V, Standard/Tough/High-Temp Resins) and tune Layer Height — visually scaling beads, laser scan counts, and surface Ra.',
   },
   {
     title: 'Infill Patterns (Grid, Honeycomb, Gyroid) & Angle',
     targetTestId: 'infill-pattern-grid',
-    body: 'Pick Grid, Honeycomb, or Gyroid infill, tune Fill Density (0–100%), and rotate Infill Angle (0–180°). Toggle Preview Slices to see every pattern update live in 3D.',
+    body: 'Pick Grid, Honeycomb, or Gyroid infill, tune Fill Density (0–100%), and rotate Infill Angle (0–180°). Toggle Preview Slices to verify every internal path live before printing.',
   },
   {
-    title: 'Real-Time Tree Supports & Standard Structures',
+    title: 'Real-Time Tree Supports & Overhang Control',
     targetTestId: 'tree-supports-toggle',
-    body: 'Enable Supports and toggle between organic branching Tree Supports and Standard vertical pillars with real-time overhang angle and support density updates.',
+    body: 'Enable grounded organic Tree Supports or Standard pillars with real-time overhang angle detection and density tuning, printed synchronously layer by layer.',
   },
   {
-    title: 'Send G-Code to 3D Printer',
+    title: 'Send to Printer & 7-Second Hover Part Inspector',
     targetTestId: 'send-gcode-btn',
-    body: 'Once your sliced layers look right, click "Send G-Code to 3D Printer" to transmit the exact toolpath, support trees, infill, and thermal profile directly to the 3D printer.',
+    body: 'Click Send to 3D Printer to stream sliced contours into the active machine. Hover over any part of the FDM, SLS, or SLA printer for > 4 seconds to inspect its mechanical role.',
   },
   {
-    title: 'Printer Calibration: Home, Probe & Paper Test',
+    title: 'Process Controls: Screws, Homing, Laser & UV Vat',
     targetTestId: 'printer-machine-tabs',
-    body: 'Run Home (G28), Auto Probe (G29), or tune the 4-corner Manual Paper Test inside the Bed Leveling menu until optimal paper drag flashes Success.',
+    body: 'Run continuous G28 Homing, elongating 4-corner leveling screws & melt-temp safety on FDM; control Laser Power/Recoater on SLS; or adjust 405 nm UV exposure & lift height on SLA.',
   },
   {
-    title: 'Temperatures (Melting Physics), Extrusion & Cooling',
-    targetTestId: 'printer-machine-tabs',
-    body: 'Adjust Head/Bed Temps (exceeding polymer safe limits causes live melting deformation & warnings!), test Load/Unload/Extrude/Flow %, and control the Part Cooling Fan.',
-  },
-  {
-    title: '3D Printer LCD, Telemetry Graphs & Finish Analytics',
+    title: 'Printer-Free Finish Stage, Shatter & Analysis',
     targetTestId: 'toggle-right-drawer',
-    body: 'Monitor the live LCD screen on the printer chassis or open Telemetry for rolling uPlot charts. At 100%, inspect Print Quality, Structural Strength, and Real-Life Time on the Finish Page.',
+    body: 'Upon completion, transition to a clean printer-free Finish Stage: clear SLS dust, run SLA IPA Wash Tank + UV Cure Chamber, glass-shatter supports, and review MPa/Ra Engineering Analysis.',
   },
 ];
 
@@ -130,28 +130,28 @@ export function TutorialOverlay() {
         style={{ top: cardTop, left: cardLeft }}
         className="fixed z-[72] w-[340px] max-w-[calc(100vw-24px)] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-2xl"
       >
-        <div className="flex items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-wider text-[#71717A]">
+        <div className="flex items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
           <span>
             Step {tutorialStep + 1} of {STEPS.length}
           </span>
           <button
             type="button"
             onClick={() => closeTutorial(true)}
-            className="rounded-md px-1.5 py-0.5 text-[10px] text-[#71717A] hover:bg-[#F3F4F6] hover:text-[#111113]"
+            className="rounded-md px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-recessed)] hover:text-[var(--text-primary)]"
           >
             Skip
           </button>
         </div>
 
-        <h3 className="mt-1.5 text-sm font-semibold text-[#111113]">{current.title}</h3>
-        <p className="mt-1.5 text-[11px] leading-relaxed text-[#52525B]">{current.body}</p>
+        <h3 className="mt-1.5 text-sm font-semibold text-[var(--text-primary)]">{current.title}</h3>
+        <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">{current.body}</p>
 
         <div className="mt-4 flex items-center justify-between gap-2">
           <button
             type="button"
             disabled={tutorialStep === 0}
             onClick={() => setTutorialStep(Math.max(0, tutorialStep - 1))}
-            className="flex h-9 items-center gap-1 rounded-xl border border-[#E4E4E7] px-3 text-[11px] font-medium text-[#111113] disabled:opacity-35 hover:bg-[#F3F4F6]"
+            className="flex h-9 items-center gap-1 rounded-xl border border-[var(--border-subtle)] px-3 text-[11px] font-medium text-[var(--text-primary)] disabled:opacity-35 hover:bg-[var(--bg-recessed)]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             Back
@@ -163,7 +163,7 @@ export function TutorialOverlay() {
               if (isLast) closeTutorial(true);
               else setTutorialStep(tutorialStep + 1);
             }}
-            className="flex h-9 items-center gap-1.5 rounded-xl bg-[#111113] px-4 text-[11px] font-semibold text-white hover:bg-[#27272A]"
+            className="flex h-9 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 text-[11px] font-semibold text-[var(--accent-fg)] hover:opacity-90"
           >
             {isLast ? (
               <>

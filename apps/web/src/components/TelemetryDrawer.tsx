@@ -19,6 +19,9 @@ export const TelemetryDrawer = memo(function TelemetryDrawer() {
 
   const hud = useLabStore(
     useShallow((s) => ({
+      printerProcess: s.printerProcess,
+      slsConfig: s.slsConfig,
+      slaConfig: s.slaConfig,
       activeLab: s.activeLab,
       nozzleTempActual: s.nozzleTempActual,
       nozzleTempTarget: s.nozzleTempTarget,
@@ -103,37 +106,100 @@ export const TelemetryDrawer = memo(function TelemetryDrawer() {
           </ul>
         </div>
 
-        {/* Monochromatic Live KPI Grid */}
-        <div className="grid grid-cols-2 gap-2 tabular-nums">
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
-            <div className="text-[10px] font-medium text-[var(--text-secondary)]">Nozzle Temp</div>
-            <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
-              <span className={hud.nozzleTempActual > 120 ? 'text-amber-600 dark:text-amber-400' : ''}>
-                {hud.nozzleTempActual.toFixed(1)}°C
-              </span>{' '}
-              <span className="text-[10px] font-normal text-[var(--text-secondary)]">/ {hud.nozzleTempTarget}°C</span>
+        {/* Process-Adaptive Live KPI Grid */}
+        {hud.printerProcess === 'fdm' && (
+          <div className="grid grid-cols-2 gap-2 tabular-nums">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
+              <div className="text-[10px] font-medium text-[var(--text-secondary)]">Nozzle Temp</div>
+              <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
+                <span className={hud.nozzleTempActual > 120 ? 'text-amber-600 dark:text-amber-400' : ''}>
+                  {hud.nozzleTempActual.toFixed(1)}°C
+                </span>{' '}
+                <span className="text-[10px] font-normal text-[var(--text-secondary)]">/ {hud.nozzleTempTarget}°C</span>
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
+              <div className="text-[10px] font-medium text-[var(--text-secondary)]">Bed Temp</div>
+              <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
+                {hud.bedTempActual.toFixed(1)}°C{' '}
+                <span className="text-[10px] font-normal text-[var(--text-secondary)]">/ {hud.bedTempTarget}°C</span>
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
+              <div className="text-[10px] font-medium text-[var(--text-secondary)]">Part / Fan</div>
+              <div className="mt-0.5 font-mono text-xs font-semibold text-[var(--text-primary)]">
+                {hud.partTempC.toFixed(0)}°C · {Math.round(hud.fanRpm)} RPM
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
+              <div className="text-[10px] font-medium text-[var(--text-secondary)]">Volumetric Flow Q</div>
+              <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
+                {hud.volumetricFlowMm3S.toFixed(2)} mm³/s
+              </div>
             </div>
           </div>
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
-            <div className="text-[10px] font-medium text-[var(--text-secondary)]">Bed Temp</div>
-            <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
-              {hud.bedTempActual.toFixed(1)}°C{' '}
-              <span className="text-[10px] font-normal text-[var(--text-secondary)]">/ {hud.bedTempTarget}°C</span>
+        )}
+
+        {hud.printerProcess === 'sls' && (
+          <div className="grid grid-cols-2 gap-2 tabular-nums">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
+              <div className="text-[10px] font-medium text-[var(--text-secondary)]">Chamber Temp</div>
+              <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
+                {hud.nozzleTempActual.toFixed(1)}°C{' '}
+                <span className="text-[10px] font-normal text-[var(--text-secondary)]">/ {hud.slsConfig.chamberTempTargetC}°C</span>
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
+              <div className="text-[10px] font-medium text-[var(--text-secondary)]">Powder Pre-Heat</div>
+              <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
+                {hud.bedTempActual.toFixed(1)}°C{' '}
+                <span className="text-[10px] font-normal text-[var(--text-secondary)]">/ {hud.slsConfig.bedPreheatC}°C</span>
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
+              <div className="text-[10px] font-medium text-[var(--text-secondary)]">Laser Output</div>
+              <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
+                {hud.slsConfig.laserPowerW} W · {hud.slsConfig.scanSpeedMmS} mm/s
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
+              <div className="text-[10px] font-medium text-[var(--text-secondary)]">Recoater Roller</div>
+              <div className="mt-0.5 font-mono text-xs font-semibold text-[var(--text-primary)]">
+                {hud.slsConfig.recoaterSpeedMmS} mm/s · {hud.slsConfig.material}
+              </div>
             </div>
           </div>
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
-            <div className="text-[10px] font-medium text-[var(--text-secondary)]">Part / Fan</div>
-            <div className="mt-0.5 font-mono text-xs font-semibold text-[var(--text-primary)]">
-              {hud.partTempC.toFixed(0)}°C · {Math.round(hud.fanRpm)} RPM
+        )}
+
+        {hud.printerProcess === 'sla' && (
+          <div className="grid grid-cols-2 gap-2 tabular-nums">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
+              <div className="text-[10px] font-medium text-[var(--text-secondary)]">UV Mask Wavelength</div>
+              <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
+                405 nm UV LED
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
+              <div className="text-[10px] font-medium text-[var(--text-secondary)]">Layer / Bottom Exp</div>
+              <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
+                {hud.slaConfig.exposureTimeS.toFixed(1)}s / {hud.slaConfig.bottomExposureS}s
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
+              <div className="text-[10px] font-medium text-[var(--text-secondary)]">Resin Vat Temp</div>
+              <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
+                {hud.bedTempActual.toFixed(1)}°C{' '}
+                <span className="text-[10px] font-normal text-[var(--text-secondary)]">/ {hud.slaConfig.vatTempTargetC}°C</span>
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
+              <div className="text-[10px] font-medium text-[var(--text-secondary)]">Z-Peel Lift</div>
+              <div className="mt-0.5 font-mono text-xs font-semibold text-[var(--text-primary)]">
+                {hud.slaConfig.liftHeightMm.toFixed(1)}mm @ {hud.slaConfig.liftSpeedMmS}mm/s
+              </div>
             </div>
           </div>
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
-            <div className="text-[10px] font-medium text-[var(--text-secondary)]">Volumetric Flow Q</div>
-            <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
-              {hud.volumetricFlowMm3S.toFixed(2)} mm³/s
-            </div>
-          </div>
-        </div>
+        )}
 
         {/* uPlot Telemetry */}
         <div className="space-y-1.5">

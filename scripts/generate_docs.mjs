@@ -48,9 +48,9 @@ function collectSourceFiles(relDir) {
 
 const FILE_SUMMARIES = {
   'packages/protocol/src/index.ts': 'Barrel re-exporting types, binary command ring buffer, SharedArrayBuffer layout, and worker RPC contracts.',
-  'packages/protocol/src/types.ts': 'Canonical TypeScript domain types, PLA/PETG/ABS thermal/Tg profiles, 6-fault diagnostics (including heat_buildup), and lab scenario metadata.',
+  'packages/protocol/src/types.ts': 'Canonical TypeScript domain types for FDM/SLS/SLA processes, PLA/PETG/ABS minMeltNozzleTemp guards, SLS alloys, SLA 405nm resins, and lab scenarios.',
   'packages/protocol/src/commands.ts': 'Binary G-code command ring buffer (Uint8Array opcodes + Float32Array 10-float payloads) and GcodeTimeline/TimelineSegment definitions.',
-  'packages/protocol/src/sab.ts': 'SharedArrayBuffer atomic header slots, 36-slot 60Hz telemetry layout (including partTempC & heatBuildupSeverity), bed mesh, and packed bead ring buffer.',
+  'packages/protocol/src/sab.ts': 'SharedArrayBuffer atomic header slots, 40-slot 60Hz multi-process telemetry layout, bed mesh, and packed bead ring buffer.',
   'packages/protocol/src/rpc.ts': 'Typed postMessage request/response unions for slicer.worker.ts, sim.worker.ts, and ai.worker.ts.',
   'packages/protocol/src/protocol.test.ts': 'Unit tests verifying lossless command packing, SharedArrayBuffer telemetry/bead ring reads, and polymer Tg constants.',
   'crates/slicer-wasm/src/lib.rs': 'wasm-bindgen entry point orchestrating mesh repair, contour slicing, grounded organic tree supports, toolpath planning, and streaming 10-layer batches.',
@@ -80,7 +80,18 @@ const FILE_SUMMARIES = {
   'apps/web/src/viewport/ModelStudioScene.ts': 'Interactive Model Studio Three.js scene supporting click-to-select raycasting, snap TransformControls, overhang shading, and STL/toolpath/support previews.',
   'apps/web/src/viewport/ParametricModelCreator.ts': 'Clean-room Z-up watertight generator for 10 parametric shapes plus manifold-3d WASM Solid/Hole boolean assembly and CSG baking.',
   'apps/web/src/viewport/ParametricModelCreator.test.ts': 'Unit tests verifying watertight box/tube extrusion, manifold-3d WASM hollow CSG hole subtraction, and binary STL roundtrip.',
-  'apps/web/src/viewport/PrinterRig.ts': 'Articulated Cartesian FDM printer digital twin (GLB + procedural fallback) with rotating spool, flexing PTFE path, LCD canvas, and 4 corner knobs.',
+  'apps/web/src/components/PartInspectorTooltip.tsx': 'Translucent edge-clamped 7-second hover part inspector modal showing FDM/SLS/SLA assembly name, uses, and print impact.',
+  'apps/web/src/viewport/partHoverTracker.ts': 'Continuous >7000ms same-part hover dwell state machine with pointer leave, orbit, and dismissal reset.',
+  'apps/web/src/viewport/partHoverTracker.test.ts': 'Unit tests verifying strict >7000ms dwell gating and reset behavior.',
+  'apps/web/src/viewport/SlsPrinterRig.ts': 'Articulated SLS powder chamber with Z build piston, side hopper/overflow, X-Y galvo scanning mirror, laser beam, and counter-rotating recoater roller.',
+  'apps/web/src/viewport/SlaPrinterRig.ts': 'Articulated MSLA 405nm UV resin rig with toggleable amber hood, resin vat + FEP, live 2D cross-section LCD mask projection, and inverted Z build plate.',
+  'apps/web/src/viewport/SupportShatterEffect.ts': 'Single-InstancedMesh glass-shatter support removal animation with fracture flash, radial velocity, -9.81 m/s2 gravity, floor bounce, fade, and disposal.',
+  'apps/web/src/viewport/FinishPostProcessStage.ts': 'Printer-free Finish Stage inspection plinth plus SLS powder dust clearing, SLA IPA Wash Tank bubbles, and 405nm UV Curing Chamber animations.',
+  'apps/web/src/workers/slsSimKernel.ts': 'Layer-by-layer SLS simulation kernel driving Z piston indexing, cylindrical recoater sweep, and X-Y laser sintering.',
+  'apps/web/src/workers/slaSimKernel.ts': 'Layer-by-layer inverted SLA simulation kernel driving vat submersion, 2D slice LCD UV exposure, and peel lift cycles.',
+  'apps/web/src/diagnostics/analysisEngine.ts': 'Real-life calibrated engineering analyzer computing Material Used, Time, Tensile Strength (MPa), Surface Finish (Ra um), and Print Quality across FDM/SLS/SLA.',
+  'apps/web/src/diagnostics/analysisEngine.test.ts': 'Unit tests verifying MPa, Ra, and Print Quality responsiveness to density, layer height, SLS dust clear, and SLA IPA+UV post-cure.',
+  'apps/web/src/viewport/PrinterRig.ts': 'Articulated X-bed / Y-Z head Cartesian FDM digital twin with 4 elongating/compressing corner leveling screws, springs, knurled knobs, LCD, PTFE, and part metadata.',
   'apps/web/src/viewport/studioBridge.ts': 'Shared reactive handle syncing sliced STL layers, per-segment G-code timeline, and live support trees between Viewport A and Viewport B.',
   'apps/web/src/viewport/ExtrusionPool.ts': 'Chunked BufferGeometry extrusion pools (ExtrusionPool + SupportExtrusionPool) with TSL cooling sheen, defect shaders, and O(1) drawRange scrubbing.',
   'apps/web/src/viewport/ExtrusionPool.test.ts': 'Unit tests verifying 55,000+ bead packing (<15 slabs), 4-gon LOD switch, and non-duplicating forward/backward timeline scrubbing.',
@@ -201,20 +212,19 @@ function buildPlainTextDoc(fileEntries) {
   lines.push('');
   lines.push('1. PROJECT OVERVIEW & PLAIN-ENGLISH WORKING GUIDE');
   lines.push('--------------------------------------------------------------------------------');
-  lines.push('The 3D Printing Virtual Lab is a 100% client-side, local-first FDM 3D printing');
-  lines.push('studio, Rust/WASM slicer, physics simulator, and AI tutor running at $0/month');
-  lines.push('server compute cost via static Cloudflare Pages hosting in Light & Dark modes.');
-  lines.push('1) Prepare (Viewport A): Pick a Default sample, design unlimited Solid/Hole');
-  lines.push('   parametric assemblies via manifold-3d CSG in Create mode, or Import .stl/');
-  lines.push('   .obj/.3mf/.glb/.gcode. Adjust PLA/PETG/ABS, layer height, Grid/Honeycomb/');
-  lines.push('   Gyroid infill density + angle, or grounded Tree/Standard supports live.');
-  lines.push('2) Print (Viewport B): Send G-Code to the 3D Printer. sim.worker.ts runs G28');
-  lines.push('   homing, G29 5x5 bed probing, continuous PID + natural/forced convection ODE');
-  lines.push('   thermal dynamics (even when cooling fan is 0%), live spool rotation, flexing');
-  lines.push('   PTFE path, O(1) non-duplicating layer scrubbing, and real-time fault physics.');
-  lines.push('3) Finish: Completed part and printed supports stay on the bed. Inspect');
-  lines.push('   real-data End Result Analysis (Float/Drag, Dock, Cut x, auto-dismiss on view');
-  lines.push('   change), Clean Up Supports, export .json/.gcode, or Remove Part & Print New.');
+  lines.push('The 3D Printing Virtual Lab is a 100% client-side, local-first Multi-Process (FDM,');
+  lines.push('SLS, SLA) 3D printing studio, Rust/WASM slicer, physics simulator, and AI tutor');
+  lines.push('at $0/month server compute cost via Cloudflare Pages in Light & Dark modes.');
+  lines.push('1) Prepare (Viewport A): Pick FDM (PLA/PETG/ABS), SLS (PA12/AlSi10Mg/Ti6Al4V),');
+  lines.push('   or SLA (Standard/Tough/High-Temp UV Resin). Select Default models, build');
+  lines.push('   Solid/Hole CSG assemblies in Create, or Import multi-100k STL/OBJ/3MF/GLB.');
+  lines.push('2) Print (Viewport B): Send toolpaths to FDM (X-bed / Y-Z head + elongating');
+  lines.push('   leveling screws + continuous G28 homing + sub-melt temp safety), SLS (Z-piston');
+  lines.push('   + X-Y galvo laser + recoater roller), or SLA (inverted submerge -> 405nm UV');
+  lines.push('   LCD slice mask -> peel lift). Hover any hardware assembly >7s for details.');
+  lines.push('3) Finish: Clean printer-free inspection stage with glass-shatter support');
+  lines.push('   removal (InstancedMesh), SLS Dust Clearing, SLA IPA Wash Tank + UV Cure');
+  lines.push('   Chamber, calibrated MPa/Ra Engineering Analysis (Float/Dock/Cut/Auto-dismiss).');
   lines.push('');
   lines.push('2. COMPLETE SYSTEM ARCHITECTURE & CONSTRAINTS');
   lines.push('--------------------------------------------------------------------------------');

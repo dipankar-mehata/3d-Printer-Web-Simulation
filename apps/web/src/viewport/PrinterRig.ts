@@ -1,13 +1,82 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
-import type { BedCornerOffsets, FilamentFinish } from '@lab/protocol';
+import type { BedCornerOffsets, FilamentFinish, PrinterProcessType } from '@lab/protocol';
 
 export const FILAMENT_FINISH_HEX: Record<FilamentFinish, number> = {
   'off-white': 0xf3f2ed,
   'cool-gray': 0x9ca3af,
   charcoal: 0x2a2c32,
 };
+
+export interface PrinterPartMetadata {
+  id: string;
+  printerType: PrinterProcessType;
+  title: string;
+  uses: string;
+  printImpact: string;
+}
+
+export function tagPartHierarchy(
+  obj: THREE.Object3D,
+  meta: PrinterPartMetadata,
+  overwrite = false,
+): void {
+  obj.userData.partMeta = meta;
+  obj.userData.partInfo = meta;
+  obj.traverse((child) => {
+    if (overwrite || !child.userData.partMeta) {
+      child.userData.partMeta = meta;
+    }
+    if (overwrite || !child.userData.partInfo) {
+      child.userData.partInfo = meta;
+    }
+  });
+}
+
+function addSubtleEdgeLines(
+  mesh: THREE.Mesh,
+  edgeMat: THREE.LineBasicMaterial,
+  thresholdAngle = 22,
+): void {
+  const edges = new THREE.LineSegments(
+    new THREE.EdgesGeometry(mesh.geometry, thresholdAngle),
+    edgeMat,
+  );
+  edges.raycast = () => {};
+  mesh.add(edges);
+}
+
+export function disposeObject3DTree(root: THREE.Object3D): void {
+  const seenGeo = new Set<THREE.BufferGeometry>();
+  const seenMat = new Set<THREE.Material>();
+  const seenTex = new Set<THREE.Texture>();
+
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry && !seenGeo.has(mesh.geometry)) {
+      seenGeo.add(mesh.geometry);
+      mesh.geometry.dispose();
+    }
+    const mats = Array.isArray(mesh.material)
+      ? mesh.material
+      : mesh.material
+        ? [mesh.material]
+        : [];
+    for (const mat of mats) {
+      if (seenMat.has(mat)) continue;
+      seenMat.add(mat);
+      const std = mat as THREE.MeshStandardMaterial;
+      for (const tex of [std.map, std.roughnessMap, std.metalnessMap, std.normalMap, std.emissiveMap]) {
+        if (tex && !seenTex.has(tex)) {
+          seenTex.add(tex);
+          tex.dispose();
+        }
+      }
+      mat.dispose();
+    }
+  });
+}
 
 export interface DynamicFilamentPath {
   filamentMesh: THREE.Mesh;
@@ -31,12 +100,25 @@ export interface LcdDisplayController {
   dispose: () => void;
 }
 
+export interface CornerLevelAssembly {
+  knob: THREE.Object3D | null;
+  spring: THREE.Object3D | null;
+  screwShaft: THREE.Object3D | null;
+}
+
 export interface PrinterRigNodes {
   root: THREE.Group;
   frameStatic: THREE.Object3D;
+  standingPillarsZ: THREE.Object3D;
+  bedCarriageX: THREE.Object3D;
+  bedTiltGroup: THREE.Object3D;
+  zCarriageBridge: THREE.Object3D;
+  printHeadCarriageY: THREE.Object3D;
+  /** Compatibility aliases preserved for existing consumers */
   bedCarriageY: THREE.Object3D;
   gantryZ: THREE.Object3D;
   extruderCarriageX: THREE.Object3D;
+  nozzleTipAnchor: THREE.Object3D;
   blTouchProbe: THREE.Object3D;
   blTouchPin: THREE.Object3D | null;
   coolingFan: THREE.Object3D;
@@ -48,6 +130,12 @@ export interface PrinterRigNodes {
     fr: THREE.Object3D | null;
     bl: THREE.Object3D | null;
     br: THREE.Object3D | null;
+  };
+  cornerAssemblies: {
+    fl: CornerLevelAssembly;
+    fr: CornerLevelAssembly;
+    bl: CornerLevelAssembly;
+    br: CornerLevelAssembly;
   };
   nozzleConeMat: THREE.MeshStandardMaterial | null;
   filamentCoreMat: THREE.MeshStandardMaterial | null;
@@ -63,6 +151,7 @@ export interface PrinterRigNodes {
   lcdController: LcdDisplayController | null;
   dynamicFilament: DynamicFilamentPath | null;
   nozzleTipLocalY: number;
+  dispose: () => void;
 }
 
 export function createBuildPlateTexture(): THREE.CanvasTexture {
@@ -71,14 +160,12 @@ export function createBuildPlateTexture(): THREE.CanvasTexture {
   canvas.height = 1024;
   const ctx = canvas.getContext('2d')!;
 
-  // Crisp satin slate-gray magnetic PEI base for clear light/dark filament contrast
   const grad = ctx.createLinearGradient(0, 0, 1024, 1024);
   grad.addColorStop(0, '#5a606b');
   grad.addColorStop(1, '#4f555f');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 1024, 1024);
 
-  // Subtle powder-coated PEI micro-grain
   for (let i = 0; i < 6500; i++) {
     const rx = (i * 7919) % 1024;
     const ry = (i * 6271) % 1024;
@@ -88,7 +175,6 @@ export function createBuildPlateTexture(): THREE.CanvasTexture {
 
   const pxPerMm = 1024 / 220;
 
-  // Fine 10mm millimeter grid
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.13)';
   ctx.lineWidth = 1;
   for (let mm = 0; mm <= 220; mm += 10) {
@@ -104,7 +190,6 @@ export function createBuildPlateTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  // Major 50mm grid
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
   ctx.lineWidth = 1.8;
   for (let mm = 10; mm <= 210; mm += 50) {
@@ -120,7 +205,6 @@ export function createBuildPlateTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  // Center crosshair
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
   ctx.lineWidth = 2;
   ctx.beginPath();
@@ -130,7 +214,6 @@ export function createBuildPlateTexture(): THREE.CanvasTexture {
   ctx.lineTo(512, 512 + 18);
   ctx.stroke();
 
-  // Crisp outer perimeter frame
   ctx.strokeStyle = 'rgba(244, 244, 245, 0.55)';
   ctx.lineWidth = 4;
   ctx.strokeRect(4, 4, 1016, 1016);
@@ -157,7 +240,6 @@ function createSpoolWindingTexture(): THREE.CanvasTexture {
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, 256, 256);
 
-  // Winding coil bands along circumference so spool angular motion is unmistakable
   for (let x = 0; x < 256; x += 16) {
     ctx.fillStyle = x % 32 === 0 ? 'rgba(17, 17, 19, 0.14)' : 'rgba(17, 17, 19, 0.05)';
     ctx.fillRect(x, 0, 3, 256);
@@ -205,7 +287,6 @@ function createFilamentFlowTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, 64, 256);
-  // Subtle feed tick rings along filament strand to visualize ΔE travel & retraction
   for (let y = 0; y < 256; y += 32) {
     ctx.fillStyle = 'rgba(17, 17, 19, 0.28)';
     ctx.fillRect(0, y, 64, 5);
@@ -265,6 +346,20 @@ function createLcdDisplayController(): LcdDisplayController {
     update,
     dispose: () => texture.dispose(),
   };
+}
+
+function createHelicalSpringGeometry(nominalHeight = 14): THREE.TubeGeometry {
+  const turns = 7.5;
+  const radius = 5.4;
+  const pts: THREE.Vector3[] = [];
+  const samples = 56;
+  for (let i = 0; i <= samples; i++) {
+    const t = i / samples;
+    const angle = t * turns * Math.PI * 2;
+    pts.push(new THREE.Vector3(Math.cos(angle) * radius, t * nominalHeight, Math.sin(angle) * radius));
+  }
+  const curve = new THREE.CatmullRomCurve3(pts);
+  return new THREE.TubeGeometry(curve, 52, 0.85, 6, false);
 }
 
 function createDynamicFilamentPath(
@@ -351,6 +446,14 @@ function createDynamicFilamentPath(
   ptfeMesh.frustumCulled = false;
   ptfeMesh.renderOrder = 2;
 
+  tagPartHierarchy(ptfeMesh, {
+    id: 'fdm-ptfe-feed',
+    printerType: 'fdm',
+    title: 'Bowden PTFE Tube & Filament Path',
+    uses: 'Guides 1.75 mm solid filament smoothly from the top spool into the moving printhead.',
+    printImpact: 'Excessive friction or slack spikes retraction stringing and under-extrusion.',
+  });
+
   root.add(filamentMesh, ptfeMesh);
 
   const pSpool = new THREE.Vector3();
@@ -428,11 +531,11 @@ function createDynamicFilamentPath(
     root.worldToLocal(pGuide);
 
     pEntryTop.copy(extruderTopLocalToRoot);
-    const archLift = Math.max(42, (pGuide.y - pEntryTop.y) * 0.32 + 28);
+    const archLift = Math.max(46, (pGuide.y - pEntryTop.y) * 0.34 + 34);
     pArc.set(
-      (pGuide.x + pEntryTop.x) * 0.5 + 18,
-      Math.max(pGuide.y - 16, pEntryTop.y + archLift),
-      (pGuide.z + pEntryTop.z) * 0.5 + 14,
+      (pGuide.x + pEntryTop.x) * 0.5 + 16,
+      Math.max(pGuide.y - 14, pEntryTop.y + archLift),
+      (pGuide.z + pEntryTop.z) * 0.5 - 12,
     );
 
     const curve = new THREE.CatmullRomCurve3([
@@ -443,9 +546,7 @@ function createDynamicFilamentPath(
       pEntryTop.clone(),
     ]);
 
-    // Continuous visible filament strand all the way from spool tangent to extruder entry
     writeTubeFromPoints(curve, 0.0, 1.0, 1.05, innerBuf);
-    // Outer translucent PTFE sleeve guides from top eyelet into extruder pneumatic fitting
     writeTubeFromPoints(curve, 0.27, 0.99, 2.25, ptfeBuf);
   };
 
@@ -461,9 +562,11 @@ function createDynamicFilamentPath(
 }
 
 /**
- * Generates a studio-grade articulated Cartesian FDM printer rig with realistic
- * mechanical components, PEI textured bed sheet, leadscrews, rubber belts,
- * machined brass nozzle, BLTouch probe, and rotating filament spool.
+ * Generates an articulated Cartesian FDM printer rig matching strict industrial kinematics:
+ * - BedCarriage_X moves strictly along X on twin horizontal linear rails (x in 0..220mm)
+ * - 4 elongating/compressing corner leveling screw assemblies tilt/height-shift the PEI bed live
+ * - StandingPillars_Z carry ZCarriageBridge (strict vertical Z-travel, zero detachment)
+ * - PrintHeadCarriage_Y slides strictly along ZCarriageBridge's Y-axis linear rail (y in 0..220mm)
  */
 export function buildProceduralPrinterRig(attachCanvasTexture = true): PrinterRigNodes {
   const root = new THREE.Group();
@@ -516,96 +619,157 @@ export function buildProceduralPrinterRig(attachCanvasTexture = true): PrinterRi
       })
     : chromeSteelMat;
 
-  // 1. FrameStatic
+  // 1. FrameStatic + Twin Horizontal X Linear Rails (wide X-bed travel clearance)
   const frameStatic = new THREE.Group();
   frameStatic.name = 'FrameStatic';
 
-  // Left & Right 40x40 base extrusions + molded rubber feet
-  const baseSideGeo = new THREE.BoxGeometry(26, 26, 356);
-  const leftBase = new THREE.Mesh(baseSideGeo, anodizedMat);
-  leftBase.position.set(-148, -36, 0);
-  leftBase.castShadow = true;
-  leftBase.receiveShadow = true;
-  const rightBase = new THREE.Mesh(baseSideGeo, anodizedMat);
-  rightBase.position.set(148, -36, 0);
-  rightBase.castShadow = true;
-  rightBase.receiveShadow = true;
-  frameStatic.add(leftBase, rightBase);
+  const frameEdgeMat = new THREE.LineBasicMaterial({
+    color: 0x64748b,
+    transparent: true,
+    opacity: 0.28,
+  });
 
-  // 4 rubber leveling feet under base rails
+  // Wide front & rear X-axis base beams (outside the 220mm bed Z footprint)
+  const frontRearBaseGeo = new THREE.BoxGeometry(500, 24, 24);
+  const frontBase = new THREE.Mesh(frontRearBaseGeo, anodizedMat);
+  frontBase.position.set(0, -36, 152);
+  frontBase.castShadow = true;
+  frontBase.receiveShadow = true;
+  addSubtleEdgeLines(frontBase, frameEdgeMat);
+  const rearBase = new THREE.Mesh(frontRearBaseGeo, anodizedMat);
+  rearBase.position.set(0, -36, -152);
+  rearBase.castShadow = true;
+  rearBase.receiveShadow = true;
+  addSubtleEdgeLines(rearBase, frameEdgeMat);
+
+  // Left & Right X-rail support side beams + Center X belt track
+  const sideEndGeo = new THREE.BoxGeometry(24, 24, 328);
+  const leftEndBar = new THREE.Mesh(sideEndGeo, anodizedMat);
+  leftEndBar.position.set(-238, -36, 0);
+  addSubtleEdgeLines(leftEndBar, frameEdgeMat);
+  const rightEndBar = new THREE.Mesh(sideEndGeo, anodizedMat);
+  rightEndBar.position.set(238, -36, 0);
+  addSubtleEdgeLines(rightEndBar, frameEdgeMat);
+
+  const centerXBeam = new THREE.Mesh(new THREE.BoxGeometry(460, 16, 34), anodizedMat);
+  centerXBeam.position.set(0, -36, 0);
+  const xBelt = new THREE.Mesh(new THREE.BoxGeometry(456, 4, 6), beltRubberMat);
+  xBelt.position.set(0, -25, 0);
+  const xMotor = new THREE.Mesh(new THREE.BoxGeometry(34, 30, 34), beltRubberMat);
+  xMotor.position.set(-218, -30, 0);
+  const xIdler = new THREE.Mesh(new THREE.CylinderGeometry(8, 8, 12, 16), satinAluminumMat);
+  xIdler.position.set(218, -26, 0);
+
+  // Twin parallel horizontal X linear guide rails spanning +-235mm
+  const xLinearGroup = new THREE.Group();
+  xLinearGroup.name = 'XLinearRails';
+  const xRodGeo = new THREE.CylinderGeometry(4.5, 4.5, 468, 14);
+  for (const rz of [-64, 64] as const) {
+    const rod = new THREE.Mesh(xRodGeo, chromeSteelMat);
+    rod.rotation.z = Math.PI / 2;
+    rod.position.set(0, -23, rz);
+    const mountL = new THREE.Mesh(new THREE.BoxGeometry(14, 18, 18), mattePolymerMat);
+    mountL.position.set(-234, -27, rz);
+    const mountR = new THREE.Mesh(new THREE.BoxGeometry(14, 18, 18), mattePolymerMat);
+    mountR.position.set(234, -27, rz);
+    xLinearGroup.add(rod, mountL, mountR);
+  }
+  tagPartHierarchy(xLinearGroup, {
+    id: 'fdm-x-rails',
+    printerType: 'fdm',
+    title: 'Twin Horizontal X-Axis Linear Rails',
+    uses: 'Supports and guides BedCarriage_X cleanly left-to-right across 0–220 mm travel.',
+    printImpact: 'Zero rail backlash prevents wavy vertical shells and shifted X layers.',
+  });
+
+  // 4 rubber leveling feet under frame corners
   const footGeo = new THREE.CylinderGeometry(11, 13, 8, 18);
   for (const [fx, fz] of [
-    [-148, 152],
-    [148, 152],
-    [-148, -152],
-    [148, -152],
+    [-230, 152],
+    [230, 152],
+    [-230, -152],
+    [230, -152],
   ] as const) {
     const foot = new THREE.Mesh(footGeo, beltRubberMat);
-    foot.position.set(fx, -53, fz);
+    foot.position.set(fx, -52, fz);
     foot.castShadow = true;
     frameStatic.add(foot);
   }
 
-  // Front & rear crossbars + center Y rail extrusion + twin steel guide rods + Y timing belt
-  const crossBaseGeo = new THREE.BoxGeometry(322, 24, 24);
-  const frontBar = new THREE.Mesh(crossBaseGeo, anodizedMat);
-  frontBar.position.set(0, -36, 162);
-  const rearBar = new THREE.Mesh(crossBaseGeo, anodizedMat);
-  rearBar.position.set(0, -36, -162);
-  const centerYBeam = new THREE.Mesh(new THREE.BoxGeometry(36, 18, 326), anodizedMat);
-  centerYBeam.position.set(0, -36, 0);
-  const yBelt = new THREE.Mesh(new THREE.BoxGeometry(6, 5, 316), beltRubberMat);
-  yBelt.position.set(0, -25, 0);
-  const yRodGeo = new THREE.CylinderGeometry(4, 4, 320, 12);
-  const yRodLeft = new THREE.Mesh(yRodGeo, chromeSteelMat);
-  yRodLeft.rotation.x = Math.PI / 2;
-  yRodLeft.position.set(-64, -22, 0);
-  const yRodRight = new THREE.Mesh(yRodGeo, chromeSteelMat);
-  yRodRight.rotation.x = Math.PI / 2;
-  yRodRight.position.set(64, -22, 0);
-  frameStatic.add(frontBar, rearBar, centerYBeam, yBelt, yRodLeft, yRodRight);
+  frameStatic.add(
+    frontBase,
+    rearBase,
+    leftEndBar,
+    rightEndBar,
+    centerXBeam,
+    xBelt,
+    xMotor,
+    xIdler,
+    xLinearGroup,
+  );
 
-  // Dual vertical Z-columns + brushed corner gussets + Z stepper motors & shaft couplers
-  const pillarGeo = new THREE.BoxGeometry(26, 352, 42);
+  // StandingPillars_Z: Dual Rigid Rear Vertical Columns (z = -152, clear of BedCarriage_X X-travel)
+  const standingPillarsZ = new THREE.Group();
+  standingPillarsZ.name = 'StandingPillars_Z';
+  const pillarGeo = new THREE.BoxGeometry(24, 366, 26);
   const leftPillar = new THREE.Mesh(pillarGeo, anodizedMat);
-  leftPillar.position.set(-148, 146, -24);
+  leftPillar.position.set(-54, 146, -152);
   leftPillar.castShadow = true;
   const rightPillar = new THREE.Mesh(pillarGeo, anodizedMat);
-  rightPillar.position.set(148, 146, -24);
+  rightPillar.position.set(54, 146, -152);
   rightPillar.castShadow = true;
-  frameStatic.add(leftPillar, rightPillar);
+  const topGantryBar = new THREE.Mesh(new THREE.BoxGeometry(156, 22, 32), anodizedMat);
+  topGantryBar.position.set(0, 322, -152);
+  const topTrim = new THREE.Mesh(new THREE.BoxGeometry(160, 4, 34), satinAluminumMat);
+  topTrim.position.set(0, 335, -152);
 
-  const motorGeo = new THREE.BoxGeometry(32, 34, 32);
-  const couplerGeo = new THREE.CylinderGeometry(7, 7, 16, 16);
-  for (const sx of [-126, 126] as const) {
-    const motor = new THREE.Mesh(motorGeo, beltRubberMat);
-    motor.position.set(sx, -24, -24);
-    const coupler = new THREE.Mesh(couplerGeo, satinAluminumMat);
-    coupler.position.set(sx, 2, -24);
-    frameStatic.add(motor, coupler);
-  }
+  // Twin vertical Z chrome guide shafts (engaged directly by ZCarriageBridge bearings)
+  const zGuideGeo = new THREE.CylinderGeometry(5, 5, 346, 14);
+  const zShaftLeft = new THREE.Mesh(zGuideGeo, chromeSteelMat);
+  zShaftLeft.position.set(-38, 150, -134);
+  const zShaftRight = new THREE.Mesh(zGuideGeo, chromeSteelMat);
+  zShaftRight.position.set(38, 150, -134);
 
-  // Top gantry bridge + top bearing pillow blocks + aluminum endcaps
-  const topBar = new THREE.Mesh(new THREE.BoxGeometry(324, 24, 42), anodizedMat);
-  topBar.position.set(0, 312, -24);
-  topBar.castShadow = true;
-  const topTrim = new THREE.Mesh(new THREE.BoxGeometry(326, 4, 44), satinAluminumMat);
-  topTrim.position.set(0, 325, -24);
-  frameStatic.add(topBar, topTrim);
-
-  // Dual rotating threaded Z leadscrews
-  const leadscrewGeo = new THREE.CylinderGeometry(4.2, 4.2, 308, 16);
+  // Twin rotating threaded Z leadscrews + bottom Z stepper motors + shaft couplers
+  const leadscrewGeo = new THREE.CylinderGeometry(4.2, 4.2, 320, 16);
   const leftLeadscrew = new THREE.Mesh(leadscrewGeo, leadscrewMat);
   leftLeadscrew.name = 'LeftLeadscrew';
-  leftLeadscrew.position.set(-126, 158, -24);
+  leftLeadscrew.position.set(-20, 156, -134);
   const rightLeadscrew = new THREE.Mesh(leadscrewGeo, leadscrewMat);
   rightLeadscrew.name = 'RightLeadscrew';
-  rightLeadscrew.position.set(126, 158, -24);
-  frameStatic.add(leftLeadscrew, rightLeadscrew);
+  rightLeadscrew.position.set(20, 156, -134);
 
-  // Sleek front status bezel (Braun-inspired minimalist matte front strip)
+  const motorGeo = new THREE.BoxGeometry(30, 30, 30);
+  const couplerGeo = new THREE.CylinderGeometry(6.5, 6.5, 16, 16);
+  for (const sx of [-20, 20] as const) {
+    const motor = new THREE.Mesh(motorGeo, beltRubberMat);
+    motor.position.set(sx, -24, -134);
+    const coupler = new THREE.Mesh(couplerGeo, satinAluminumMat);
+    coupler.position.set(sx, -1, -134);
+    standingPillarsZ.add(motor, coupler);
+  }
+  standingPillarsZ.add(
+    leftPillar,
+    rightPillar,
+    topGantryBar,
+    topTrim,
+    zShaftLeft,
+    zShaftRight,
+    leftLeadscrew,
+    rightLeadscrew,
+  );
+  tagPartHierarchy(standingPillarsZ, {
+    id: 'fdm-standing-pillars-z',
+    printerType: 'fdm',
+    title: 'Standing Z-Pillars & Twin Leadscrews',
+    uses: 'Supports the Z-carriage bridge rigidly while leadscrews step layers along Z.',
+    printImpact: 'Ensures consistent layer height with zero Z-wobble or bridge deflection.',
+  });
+  frameStatic.add(standingPillarsZ);
+
+  // Front Minimalist Status LCD Console
   const lcdHousing = new THREE.Mesh(new THREE.BoxGeometry(84, 34, 18), anodizedMat);
-  lcdHousing.position.set(106, -15, 174);
+  lcdHousing.position.set(170, -16, 166);
   lcdHousing.rotation.x = -0.42;
   const lcdController = attachCanvasTexture ? createLcdDisplayController() : null;
   const lcdScreen = new THREE.Mesh(
@@ -618,64 +782,77 @@ export function buildProceduralPrinterRig(attachCanvasTexture = true): PrinterRi
     }),
   );
   lcdScreen.name = 'LcdScreenMesh';
-  lcdScreen.position.set(106, -11.5, 183);
+  lcdScreen.position.set(170, -12.5, 175);
   lcdScreen.rotation.x = -0.42;
+  tagPartHierarchy(lcdScreen, {
+    id: 'fdm-lcd-console',
+    printerType: 'fdm',
+    title: 'Front LCD Status Console',
+    uses: 'Displays live nozzle/bed temperatures, cooling fan %, and printer lifecycle state.',
+    printImpact: 'Monitors thermal stability at a glance without interrupting extrusion.',
+  });
   frameStatic.add(lcdHousing, lcdScreen);
 
-  // 2. SpoolHolder + Wound Filament Spool + Guide Eyelet
+  // SpoolHolder + Wound Filament Spool + Guide Eyelet
   const spoolHolder = new THREE.Group();
   spoolHolder.name = 'SpoolHolder';
-  spoolHolder.position.set(-64, 325, -24);
-  const arm = new THREE.Mesh(new THREE.BoxGeometry(14, 78, 22), anodizedMat);
-  arm.position.set(0, 38, 0);
+  spoolHolder.position.set(-48, 333, -148);
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(14, 72, 22), anodizedMat);
+  arm.position.set(0, 35, 0);
   const spindle = new THREE.Mesh(new THREE.CylinderGeometry(9.5, 9.5, 86, 18), satinAluminumMat);
   spindle.rotation.x = Math.PI / 2;
-  spindle.position.set(0, 72, 28);
+  spindle.position.set(0, 68, 28);
 
   const spoolGroup = new THREE.Group();
   spoolGroup.name = 'FilamentSpool';
-  spoolGroup.position.set(0, 72, 36);
+  spoolGroup.position.set(0, 68, 36);
 
-  const flangeGeo = new THREE.CylinderGeometry(64, 64, 3.5, 36);
+  const flangeGeo = new THREE.CylinderGeometry(60, 60, 3.5, 36);
   const flangeA = new THREE.Mesh(flangeGeo, mattePolymerMat);
   flangeA.rotation.x = Math.PI / 2;
-  flangeA.position.z = -24;
+  flangeA.position.z = -22;
   const flangeB = new THREE.Mesh(flangeGeo, mattePolymerMat);
   flangeB.rotation.x = Math.PI / 2;
-  flangeB.position.z = 24;
+  flangeB.position.z = 22;
 
-  // Radial spoke bars so flange spin is highly legible
-  const spokeGeo = new THREE.BoxGeometry(8, 118, 4.5);
+  const spokeGeo = new THREE.BoxGeometry(8, 110, 4.5);
   for (let a = 0; a < 3; a++) {
     const spoke = new THREE.Mesh(spokeGeo, satinAluminumMat);
     spoke.rotation.z = (a * Math.PI) / 3;
-    spoke.position.z = 25;
+    spoke.position.z = 24;
     spoolGroup.add(spoke);
   }
 
-  const filamentCore = new THREE.Mesh(new THREE.CylinderGeometry(54, 54, 44, 36), spoolCoilMat);
+  const filamentCore = new THREE.Mesh(new THREE.CylinderGeometry(51, 51, 40, 36), spoolCoilMat);
   filamentCore.name = 'FilamentCoreMesh';
   filamentCore.rotation.x = Math.PI / 2;
   filamentCore.castShadow = true;
   spoolGroup.add(flangeA, flangeB, filamentCore);
+  tagPartHierarchy(spoolGroup, {
+    id: 'fdm-filament-spool',
+    printerType: 'fdm',
+    title: 'Rotated Filament Spool (1.75 mm)',
+    uses: 'Feeds thermoplastic filament coiled symmetrically according to extruder ΔE steps.',
+    printImpact: 'Smooth unwinding prevents filament tension tangles and under-extrusion.',
+  });
 
   const guideEyelet = new THREE.Mesh(new THREE.TorusGeometry(4.2, 1.3, 10, 20), satinAluminumMat);
   guideEyelet.name = 'SpoolGuideRing';
-  guideEyelet.position.set(64, 2, 24);
+  guideEyelet.position.set(60, 6, 36);
   guideEyelet.rotation.x = Math.PI / 2;
 
   const spoolExitAnchor = new THREE.Object3D();
   spoolExitAnchor.name = 'SpoolExitAnchor';
-  spoolExitAnchor.position.set(50, 56, 36);
+  spoolExitAnchor.position.set(48, 52, 36);
 
   const guideEyeletAnchor = new THREE.Object3D();
   guideEyeletAnchor.name = 'GuideEyeletAnchor';
-  guideEyeletAnchor.position.set(64, 2, 24);
+  guideEyeletAnchor.position.set(60, 6, 36);
 
   spoolHolder.add(arm, spindle, spoolGroup, guideEyelet, spoolExitAnchor, guideEyeletAnchor);
   frameStatic.add(spoolHolder);
 
-  // 3. EndstopLEDs (minimal desaturated indicators until triggered)
+  // Endstop LEDs mounted directly at homing endstop extremes (X=0 bed limit, Y=0 rear, Z=0 pillar bottom)
   const endstopLeds = new THREE.Group();
   endstopLeds.name = 'EndstopLEDs';
   const makeLedMat = (): THREE.MeshStandardMaterial =>
@@ -691,21 +868,48 @@ export function buildProceduralPrinterRig(attachCanvasTexture = true): PrinterRi
   const ledGeo = new THREE.SphereGeometry(3.5, 12, 12);
   const xLed = new THREE.Mesh(ledGeo, xLedMat);
   xLed.name = 'EndstopLED_X';
-  xLed.position.set(-134, 24, -24);
+  xLed.position.set(-224, -18, 64);
   const yLed = new THREE.Mesh(ledGeo, yLedMat);
   yLed.name = 'EndstopLED_Y';
-  yLed.position.set(-22, -22, -148);
+  yLed.position.set(0, 30, -138);
   const zLed = new THREE.Mesh(ledGeo, zLedMat);
   zLed.name = 'EndstopLED_Z';
-  zLed.position.set(-134, 4, -8);
+  zLed.position.set(-54, 4, -138);
   endstopLeds.add(xLed, yLed, zLed);
   frameStatic.add(endstopLeds);
 
+  tagPartHierarchy(frameStatic, {
+    id: 'fdm-frame-static',
+    printerType: 'fdm',
+    title: 'Anodized Cartesian Frame',
+    uses: 'Rigid aluminum extrusion chassis grounding X, Y, and Z motion systems.',
+    printImpact: 'High frame stiffness minimizes ringing/ghosting artifacts at fast print speeds.',
+  });
+
   root.add(frameStatic);
 
-  // 4. BedCarriage_Y (Build plate top sits flush at world Y = 0)
-  const bedCarriageY = new THREE.Group();
-  bedCarriageY.name = 'BedCarriage_Y';
+  // 2. BedCarriage_X (moves strictly on X along twin horizontal linear rails)
+  const bedCarriageX = new THREE.Group();
+  bedCarriageX.name = 'BedCarriage_X';
+
+  const xSpider = new THREE.Mesh(new THREE.BoxGeometry(200, 5, 200), anodizedMat);
+  xSpider.position.set(0, -18, 0);
+  const bearingGeo = new THREE.BoxGeometry(26, 12, 16);
+  for (const [bx, bz] of [
+    [-68, -64],
+    [68, -64],
+    [-68, 64],
+    [68, 64],
+  ] as const) {
+    const blk = new THREE.Mesh(bearingGeo, satinAluminumMat);
+    blk.position.set(bx, -23, bz);
+    bedCarriageX.add(blk);
+  }
+  bedCarriageX.add(xSpider);
+
+  // Upper Bed Tilt Group (rests atop the 4 elongating corner leveling screws; top flush at y=0)
+  const bedTiltGroup = new THREE.Group();
+  bedTiltGroup.name = 'BedTiltGroup';
 
   const plateMat = attachCanvasTexture
     ? new THREE.MeshStandardMaterial({
@@ -729,87 +933,161 @@ export function buildProceduralPrinterRig(attachCanvasTexture = true): PrinterRi
   buildSheet.position.set(0, -1, 0);
   buildSheet.receiveShadow = true;
 
-  // Magnetic spring-steel front grip tabs
   const tabGeo = new THREE.BoxGeometry(24, 1.5, 10);
   const leftTab = new THREE.Mesh(tabGeo, satinAluminumMat);
   leftTab.position.set(-76, -1, 114);
   const rightTab = new THREE.Mesh(tabGeo, satinAluminumMat);
   rightTab.position.set(76, -1, 114);
 
-  const aluminumHeaterBed = new THREE.Mesh(new THREE.BoxGeometry(232, 4, 232), satinAluminumMat);
-  aluminumHeaterBed.position.set(0, -4, 0);
+  const aluminumHeaterBed = new THREE.Mesh(new THREE.BoxGeometry(230, 3, 230), satinAluminumMat);
+  aluminumHeaterBed.position.set(0, -3.5, 0);
   aluminumHeaterBed.castShadow = true;
+  addSubtleEdgeLines(aluminumHeaterBed, frameEdgeMat);
 
-  const ySpider = new THREE.Mesh(new THREE.BoxGeometry(196, 6, 196), anodizedMat);
-  ySpider.position.set(0, -21, 0);
+  bedTiltGroup.add(buildSheet, leftTab, rightTab, aluminumHeaterBed);
+  bedCarriageX.add(bedTiltGroup);
 
-  // 4 corner coil springs & knurled brushed aluminum leveling thumb-wheels
-  const wheelGeo = new THREE.CylinderGeometry(13, 13, 4.5, 12);
-  const springGeo = new THREE.CylinderGeometry(4.5, 4.5, 13, 12);
+  // 4 Elongating / Compressing Corner Leveling Screw + Coil Spring + Knurled Thumbwheel Assemblies
+  const wheelHubGeo = new THREE.CylinderGeometry(12.5, 12.5, 4, 18);
+  const ribGeo = new THREE.BoxGeometry(27, 3.6, 2.2);
+  const screwGeo = new THREE.CylinderGeometry(2.4, 2.4, 22, 12);
+  const springGeo = createHelicalSpringGeometry(14);
+  const cornerAssemblies: PrinterRigNodes['cornerAssemblies'] = {
+    fl: { knob: null, spring: null, screwShaft: null },
+    fr: { knob: null, spring: null, screwShaft: null },
+    bl: { knob: null, spring: null, screwShaft: null },
+    br: { knob: null, spring: null, screwShaft: null },
+  };
   const bedKnobs: PrinterRigNodes['bedKnobs'] = { fl: null, fr: null, bl: null, br: null };
-  for (const [wx, wz, key, name] of [
-    [-95, 95, 'fl', 'BedKnob_FL'],
-    [95, 95, 'fr', 'BedKnob_FR'],
-    [-95, -95, 'bl', 'BedKnob_BL'],
-    [95, -95, 'br', 'BedKnob_BR'],
+
+  for (const [wx, wz, key, knobName] of [
+    [-92, 92, 'fl', 'BedKnob_FL'],
+    [92, 92, 'fr', 'BedKnob_FR'],
+    [-92, -92, 'bl', 'BedKnob_BL'],
+    [92, -92, 'br', 'BedKnob_BR'],
   ] as const) {
-    const spring = new THREE.Mesh(springGeo, chromeSteelMat);
-    spring.position.set(wx, -11, wz);
-    const wheel = new THREE.Mesh(wheelGeo, satinAluminumMat);
-    wheel.name = name;
-    wheel.position.set(wx, -17, wz);
-    bedKnobs[key] = wheel;
-    bedCarriageY.add(spring, wheel);
+    const screwShaft = new THREE.Mesh(screwGeo, chromeSteelMat);
+    screwShaft.name = `BedScrew_${key.toUpperCase()}`;
+    screwShaft.position.set(wx, -16, wz);
+
+    const spring = new THREE.Mesh(springGeo, satinAluminumMat);
+    spring.name = `BedSpring_${key.toUpperCase()}`;
+    // Pivot sits flush at xSpider top (y = -15.5); +Y scales linearly to meet aluminumHeaterBed underside (y = -5 + cornerVisY)
+    spring.position.set(wx, -15.5, wz);
+
+    const knobGroup = new THREE.Group();
+    knobGroup.name = knobName;
+    // Top of knob (height 4) sits flush against xSpider underside (y = -20.5)
+    knobGroup.position.set(wx, -22.5, wz);
+    const wheelDisc = new THREE.Mesh(wheelHubGeo, mattePolymerMat);
+    knobGroup.add(wheelDisc);
+    for (let r = 0; r < 6; r++) {
+      const rib = new THREE.Mesh(ribGeo, satinAluminumMat);
+      rib.rotation.y = (r * Math.PI) / 6;
+      knobGroup.add(rib);
+    }
+
+    const screwMeta: PrinterPartMetadata = {
+      id: `fdm-bed-screw-${key}`,
+      printerType: 'fdm',
+      title: `Bed Leveling Screw & Spring (${key.toUpperCase()})`,
+      uses: 'Elongates or compresses as thumbwheel turns to level the heated build plate.',
+      printImpact: 'Proper tramming keeps nozzle-to-bed squish uniform to eliminate warping/spaghetti.',
+    };
+    tagPartHierarchy(knobGroup, screwMeta);
+    tagPartHierarchy(spring, screwMeta);
+    tagPartHierarchy(screwShaft, screwMeta);
+
+    bedKnobs[key] = knobGroup;
+    cornerAssemblies[key] = { knob: knobGroup, spring, screwShaft };
+    bedCarriageX.add(screwShaft, spring, knobGroup);
   }
-  bedCarriageY.add(buildSheet, leftTab, rightTab, aluminumHeaterBed, ySpider);
-  root.add(bedCarriageY);
 
-  // 5. Gantry_Z
-  const gantryZ = new THREE.Group();
-  gantryZ.name = 'Gantry_Z';
-  gantryZ.position.set(0, 15, 0);
+  tagPartHierarchy(bedTiltGroup, {
+    id: 'fdm-bed-carriage-x',
+    printerType: 'fdm',
+    title: 'PEI Heated Bed (BedCarriage_X)',
+    uses: 'Translates cleanly along X linear rails while heated magnetic sheet anchors molten plastic.',
+    printImpact: 'Flat thermal uniformity (60–110°C) prevents corner curling and detached layers.',
+  });
+  root.add(bedCarriageX);
 
-  const xRail = new THREE.Mesh(new THREE.BoxGeometry(278, 18, 18), anodizedMat);
-  xRail.position.set(0, 35, -24);
-  xRail.castShadow = true;
-  const xLinearRail = new THREE.Mesh(new THREE.BoxGeometry(268, 7, 6), chromeSteelMat);
-  xLinearRail.position.set(0, 35, -14);
-  const xBelt = new THREE.Mesh(new THREE.BoxGeometry(270, 4, 3), beltRubberMat);
-  xBelt.position.set(0, 26, -17);
-  const leftBracket = new THREE.Mesh(new THREE.BoxGeometry(24, 48, 38), mattePolymerMat);
-  leftBracket.position.set(-134, 32, -24);
-  const rightBracket = new THREE.Mesh(new THREE.BoxGeometry(24, 48, 38), mattePolymerMat);
-  rightBracket.position.set(134, 32, -24);
-  gantryZ.add(xRail, xLinearRail, xBelt, leftBracket, rightBracket);
+  // 3. ZCarriageBridge (glides strictly vertically on StandingPillars_Z — zero detachment)
+  const zCarriageBridge = new THREE.Group();
+  zCarriageBridge.name = 'ZCarriageBridge';
+  zCarriageBridge.position.set(0, 15, 0);
 
-  // 6. ExtruderCarriage_X (machined nozzle cone tip sits cleanly at local Y = 0)
-  const extruderCarriageX = new THREE.Group();
-  extruderCarriageX.name = 'ExtruderCarriage_X';
+  // Rear Z-saddle clamping around both vertical chrome Z guide shafts & brass leadscrew nuts
+  const rearSaddle = new THREE.Mesh(new THREE.BoxGeometry(116, 28, 34), anodizedMat);
+  rearSaddle.position.set(0, 48, -138);
+  rearSaddle.castShadow = true;
 
-  const shroud = new THREE.Mesh(new THREE.BoxGeometry(42, 44, 34), anodizedMat);
-  shroud.position.set(0, 34, -2);
+  for (const sx of [-38, 38] as const) {
+    const zSleeve = new THREE.Mesh(new THREE.CylinderGeometry(8.5, 8.5, 36, 16), chromeSteelMat);
+    zSleeve.position.set(sx, 48, -134);
+    zCarriageBridge.add(zSleeve);
+  }
+  for (const nx of [-20, 20] as const) {
+    const brassNut = new THREE.Mesh(new THREE.CylinderGeometry(7.2, 7.2, 10, 16), brassMat);
+    brassNut.position.set(nx, 48, -134);
+    zCarriageBridge.add(brassNut);
+  }
+
+  // Forward overhead Y-axis linear rail cantilever extending z = -146 .. +134 at x = 0, y = 48
+  const yRailBeam = new THREE.Mesh(new THREE.BoxGeometry(20, 18, 284), anodizedMat);
+  yRailBeam.position.set(0, 56, -6);
+  yRailBeam.castShadow = true;
+  const yLinearGuide = new THREE.Mesh(new THREE.BoxGeometry(8, 7, 272), chromeSteelMat);
+  yLinearGuide.position.set(0, 46, -6);
+  const yBelt = new THREE.Mesh(new THREE.BoxGeometry(4, 3, 270), beltRubberMat);
+  yBelt.position.set(9, 52, -6);
+  const yRearMotor = new THREE.Mesh(new THREE.BoxGeometry(24, 24, 24), beltRubberMat);
+  yRearMotor.position.set(0, 62, -148);
+  const yFrontEndcap = new THREE.Mesh(new THREE.BoxGeometry(22, 22, 14), mattePolymerMat);
+  yFrontEndcap.position.set(0, 55, 134);
+
+  zCarriageBridge.add(rearSaddle, yRailBeam, yLinearGuide, yBelt, yRearMotor, yFrontEndcap);
+  tagPartHierarchy(zCarriageBridge, {
+    id: 'fdm-z-carriage-bridge',
+    printerType: 'fdm',
+    title: 'Z-Carriage Bridge & Overhead Y-Rail',
+    uses: 'Couples Z leadscrew lift motion while supporting Y-axis printhead travel above the bed.',
+    printImpact: 'Maintains perpendicular Z/Y tramming so vertical walls stack cleanly without tilting.',
+  });
+
+  // 4. PrintHeadCarriage_Y (child of ZCarriageBridge; slides along Y-rail z=-110..+110, nozzle tip at local y=0)
+  const printHeadCarriageY = new THREE.Group();
+  printHeadCarriageY.name = 'PrintHeadCarriage_Y';
+
+  const ySaddleBlock = new THREE.Mesh(new THREE.BoxGeometry(28, 16, 40), mattePolymerMat);
+  ySaddleBlock.position.set(0, 46, 0);
+
+  const shroud = new THREE.Mesh(new THREE.BoxGeometry(40, 38, 34), anodizedMat);
+  shroud.position.set(0, 31, 0);
   shroud.castShadow = true;
-  const faceplateTrim = new THREE.Mesh(new THREE.BoxGeometry(36, 36, 2), satinAluminumMat);
-  faceplateTrim.position.set(0, 34, 15.5);
+  const faceplateTrim = new THREE.Mesh(new THREE.BoxGeometry(34, 30, 2), satinAluminumMat);
+  faceplateTrim.position.set(0, 31, 17.5);
 
-  // Finned aluminum heatsink stack
   const heatsinkCore = new THREE.Mesh(new THREE.CylinderGeometry(5.5, 5.5, 22, 16), chromeSteelMat);
   heatsinkCore.position.set(0, 23, 0);
-  extruderCarriageX.add(heatsinkCore);
+  printHeadCarriageY.add(ySaddleBlock, heatsinkCore);
   for (let f = 0; f < 5; f++) {
     const fin = new THREE.Mesh(new THREE.BoxGeometry(22, 1.6, 20), satinAluminumMat);
     fin.position.set(0, 15 + f * 3.8, 0);
-    extruderCarriageX.add(fin);
+    printHeadCarriageY.add(fin);
   }
 
-  // Pneumatic PTFE coupler right atop extruder entry
+  // Pneumatic PTFE coupler right atop Y-carriage entry
   const ptfeCollar = new THREE.Mesh(new THREE.CylinderGeometry(4.5, 5.2, 8, 16), brassMat);
-  ptfeCollar.position.set(0, 60, 0);
+  ptfeCollar.position.set(0, 68, 0);
   const extruderEntryAnchor = new THREE.Object3D();
   extruderEntryAnchor.name = 'ExtruderFilamentEntry';
-  extruderEntryAnchor.position.set(0, 64, 0);
+  extruderEntryAnchor.position.set(0, 72, 0);
 
-  // Heater block + dark silicone sock
+  const nozzleTipAnchor = new THREE.Object3D();
+  nozzleTipAnchor.name = 'NozzleTipAnchor';
+  nozzleTipAnchor.position.set(0, 0, 0);
+
   const heatblock = new THREE.Mesh(new THREE.BoxGeometry(18, 9.5, 18), satinAluminumMat);
   heatblock.position.set(0, 9.5, 0);
   const sockCollar = new THREE.Mesh(new THREE.BoxGeometry(19.2, 5.5, 19.2), beltRubberMat);
@@ -824,10 +1102,25 @@ export function buildProceduralPrinterRig(attachCanvasTexture = true): PrinterRi
   nozzleCone.position.set(0, 2.1, 0);
   nozzleCone.castShadow = true;
 
-  // 7. BLTouchProbe
+  tagPartHierarchy(nozzleCone, {
+    id: 'fdm-brass-nozzle',
+    printerType: 'fdm',
+    title: '0.4 mm Machined Brass Hotend & Nozzle',
+    uses: 'Melts thermoplastic above polymer melting temp and meters 0.44 mm extrusion width.',
+    printImpact: 'Sub-melt temp blocks extrusion; over-temp degrades resin causing stringing & slumping.',
+  });
+  tagPartHierarchy(heatblock, {
+    id: 'fdm-brass-nozzle',
+    printerType: 'fdm',
+    title: 'Heater Block & Machined Brass Nozzle',
+    uses: 'Conducts PID-controlled heat into the filament melt zone.',
+    printImpact: 'Stable nozzle temperature keeps flow viscosity uniform across layers.',
+  });
+
+  // BLTouch Probe
   const blTouchProbe = new THREE.Group();
   blTouchProbe.name = 'BLTouchProbe';
-  blTouchProbe.position.set(-28, 22, 6);
+  blTouchProbe.position.set(-26, 22, 6);
   const probeBody = new THREE.Mesh(
     new THREE.CylinderGeometry(5.2, 5.2, 21, 16),
     new THREE.MeshStandardMaterial({
@@ -841,31 +1134,46 @@ export function buildProceduralPrinterRig(attachCanvasTexture = true): PrinterRi
   probePin.name = 'BLTouchPin';
   probePin.position.set(0, -10, 0);
   blTouchProbe.add(probeBody, probePin);
+  tagPartHierarchy(blTouchProbe, {
+    id: 'fdm-bltouch-probe',
+    printerType: 'fdm',
+    title: 'G29 Auto Bed Leveling Probe (BLTouch)',
+    uses: 'Samples a 5×5 height grid across the build plate prior to Layer 0.',
+    printImpact: 'Compensates slight bed tilt via live bilinear Z adjustments during printing.',
+  });
 
-  // 8. CoolingFan (circular duct + spinning dual-hub 7-blade impeller)
+  // Part Cooling Fan
   const coolingFan = new THREE.Group();
   coolingFan.name = 'CoolingFan';
-  coolingFan.position.set(0, 34, 17.5);
-  const fanShroudRing = new THREE.Mesh(new THREE.TorusGeometry(13.5, 2.2, 12, 28), mattePolymerMat);
+  coolingFan.position.set(0, 31, 19.5);
+  const fanShroudRing = new THREE.Mesh(new THREE.TorusGeometry(12.5, 2.0, 12, 28), mattePolymerMat);
   const fanImpeller = new THREE.Group();
   fanImpeller.name = 'FanImpeller';
-  const hub = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 4.2, 5, 16), satinAluminumMat);
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(4.0, 4.0, 5, 16), satinAluminumMat);
   hub.rotation.x = Math.PI / 2;
   fanImpeller.add(hub);
   for (let i = 0; i < 7; i++) {
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(2.6, 10.5, 1.4), satinAluminumMat);
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(2.4, 9.5, 1.4), satinAluminumMat);
     const angle = (i / 7) * Math.PI * 2;
-    blade.position.set(Math.cos(angle) * 7.6, Math.sin(angle) * 7.6, 0.5);
+    blade.position.set(Math.cos(angle) * 7.0, Math.sin(angle) * 7.0, 0.5);
     blade.rotation.z = angle + 0.45;
     fanImpeller.add(blade);
   }
   coolingFan.add(fanShroudRing, fanImpeller);
+  tagPartHierarchy(coolingFan, {
+    id: 'fdm-cooling-fan',
+    printerType: 'fdm',
+    title: 'Part Cooling Impeller Fan',
+    uses: 'Blows forced convection air across freshly extruded plastic just below the nozzle.',
+    printImpact: 'Insufficient cooling on PLA above Tg triggers overhang drooping and heat buildup.',
+  });
 
-  extruderCarriageX.add(
+  printHeadCarriageY.add(
     shroud,
     faceplateTrim,
     ptfeCollar,
     extruderEntryAnchor,
+    nozzleTipAnchor,
     heatblock,
     sockCollar,
     nozzleHex,
@@ -873,19 +1181,39 @@ export function buildProceduralPrinterRig(attachCanvasTexture = true): PrinterRi
     blTouchProbe,
     coolingFan,
   );
-  gantryZ.add(extruderCarriageX);
-  root.add(gantryZ);
+  tagPartHierarchy(printHeadCarriageY, {
+    id: 'fdm-printhead-y',
+    printerType: 'fdm',
+    title: 'Y-Axis Printhead Carriage',
+    uses: 'Translates cleanly along ZCarriageBridge Y-rail with hotend, probe & cooling fan.',
+    printImpact: 'Direct-aligned nozzle tracks bed surface with zero X/Y drift.',
+  });
+
+  zCarriageBridge.add(printHeadCarriageY);
+  root.add(zCarriageBridge);
 
   const dynamicFilament = attachCanvasTexture
     ? createDynamicFilamentPath(root, spoolExitAnchor, guideEyeletAnchor)
     : null;
 
+  const dispose = () => {
+    dynamicFilament?.dispose();
+    lcdController?.dispose();
+    disposeObject3DTree(root);
+  };
+
   return {
     root,
     frameStatic,
-    bedCarriageY,
-    gantryZ,
-    extruderCarriageX,
+    standingPillarsZ,
+    bedCarriageX,
+    bedTiltGroup,
+    zCarriageBridge,
+    printHeadCarriageY,
+    bedCarriageY: bedCarriageX,
+    gantryZ: zCarriageBridge,
+    extruderCarriageX: printHeadCarriageY,
+    nozzleTipAnchor,
     blTouchProbe,
     blTouchPin: probePin,
     coolingFan: fanImpeller,
@@ -893,6 +1221,7 @@ export function buildProceduralPrinterRig(attachCanvasTexture = true): PrinterRi
     leftLeadscrew,
     rightLeadscrew,
     bedKnobs,
+    cornerAssemblies,
     nozzleConeMat: brassMat,
     filamentCoreMat: spoolCoilMat,
     extruderEntryAnchor,
@@ -907,14 +1236,17 @@ export function buildProceduralPrinterRig(attachCanvasTexture = true): PrinterRi
     lcdController,
     dynamicFilament,
     nozzleTipLocalY: 0,
+    dispose,
   };
 }
 
 function bindNodesFromScene(root: THREE.Group): PrinterRigNodes | null {
   const frameStatic = root.getObjectByName('FrameStatic');
-  const bedCarriageY = root.getObjectByName('BedCarriage_Y');
-  const gantryZ = root.getObjectByName('Gantry_Z');
-  const extruderCarriageX = root.getObjectByName('ExtruderCarriage_X');
+  const standingPillarsZ = root.getObjectByName('StandingPillars_Z');
+  const bedCarriageX = root.getObjectByName('BedCarriage_X');
+  const bedTiltGroup = root.getObjectByName('BedTiltGroup');
+  const zCarriageBridge = root.getObjectByName('ZCarriageBridge');
+  const printHeadCarriageY = root.getObjectByName('PrintHeadCarriage_Y');
   const blTouchProbe = root.getObjectByName('BLTouchProbe');
   const coolingFan = root.getObjectByName('FanImpeller') ?? root.getObjectByName('CoolingFan');
   const spoolHolder = root.getObjectByName('FilamentSpool') ?? root.getObjectByName('SpoolHolder');
@@ -922,9 +1254,11 @@ function bindNodesFromScene(root: THREE.Group): PrinterRigNodes | null {
 
   if (
     !frameStatic ||
-    !bedCarriageY ||
-    !gantryZ ||
-    !extruderCarriageX ||
+    !standingPillarsZ ||
+    !bedCarriageX ||
+    !bedTiltGroup ||
+    !zCarriageBridge ||
+    !printHeadCarriageY ||
     !blTouchProbe ||
     !coolingFan ||
     !spoolHolder ||
@@ -933,18 +1267,19 @@ function bindNodesFromScene(root: THREE.Group): PrinterRigNodes | null {
     return null;
   }
 
-  // Apply crisp procedural PEI texture in browser
-  const buildSheetMesh = bedCarriageY.children[0] as THREE.Mesh | undefined;
+  const buildSheetMesh = bedTiltGroup.children[0] as THREE.Mesh | undefined;
   if (buildSheetMesh && buildSheetMesh.isMesh) {
     buildSheetMesh.receiveShadow = true;
     buildSheetMesh.material = new THREE.MeshStandardMaterial({
       map: createBuildPlateTexture(),
       roughness: 0.52,
       metalness: 0.18,
+      polygonOffset: true,
+      polygonOffsetFactor: 2,
+      polygonOffsetUnits: 2,
     });
   }
 
-  // Apply leadscrew spiral texture & winding spool texture in browser
   const leftLeadscrew = root.getObjectByName('LeftLeadscrew') ?? null;
   const rightLeadscrew = root.getObjectByName('RightLeadscrew') ?? null;
   const screwTexMat = new THREE.MeshStandardMaterial({
@@ -985,20 +1320,26 @@ function bindNodesFromScene(root: THREE.Group): PrinterRigNodes | null {
   let spoolExitAnchor = root.getObjectByName('SpoolExitAnchor');
   if (!spoolExitAnchor) {
     spoolExitAnchor = new THREE.Object3D();
-    spoolExitAnchor.position.set(50, 56, 36);
+    spoolExitAnchor.position.set(48, 52, 36);
     spoolHolder.parent?.add(spoolExitAnchor);
   }
   let guideEyeletAnchor = root.getObjectByName('GuideEyeletAnchor');
   if (!guideEyeletAnchor) {
     guideEyeletAnchor = new THREE.Object3D();
-    guideEyeletAnchor.position.set(64, 2, 24);
+    guideEyeletAnchor.position.set(60, 6, 36);
     spoolHolder.parent?.add(guideEyeletAnchor);
   }
   let extruderEntryAnchor = root.getObjectByName('ExtruderFilamentEntry');
   if (!extruderEntryAnchor) {
     extruderEntryAnchor = new THREE.Object3D();
-    extruderEntryAnchor.position.set(0, 64, 0);
-    extruderCarriageX.add(extruderEntryAnchor);
+    extruderEntryAnchor.position.set(0, 72, 0);
+    printHeadCarriageY.add(extruderEntryAnchor);
+  }
+  let nozzleTipAnchor = root.getObjectByName('NozzleTipAnchor');
+  if (!nozzleTipAnchor) {
+    nozzleTipAnchor = new THREE.Object3D();
+    nozzleTipAnchor.position.set(0, 0, 0);
+    printHeadCarriageY.add(nozzleTipAnchor);
   }
 
   const getLedMat = (name: string): THREE.MeshStandardMaterial | null => {
@@ -1026,12 +1367,30 @@ function bindNodesFromScene(root: THREE.Group): PrinterRigNodes | null {
     });
   }
 
+  const corner = (key: 'FL' | 'FR' | 'BL' | 'BR'): CornerLevelAssembly => ({
+    knob: root.getObjectByName(`BedKnob_${key}`) ?? null,
+    spring: root.getObjectByName(`BedSpring_${key}`) ?? null,
+    screwShaft: root.getObjectByName(`BedScrew_${key}`) ?? null,
+  });
+  const ca = {
+    fl: corner('FL'),
+    fr: corner('FR'),
+    bl: corner('BL'),
+    br: corner('BR'),
+  };
+
   return {
     root,
     frameStatic,
-    bedCarriageY,
-    gantryZ,
-    extruderCarriageX,
+    standingPillarsZ,
+    bedCarriageX,
+    bedTiltGroup,
+    zCarriageBridge,
+    printHeadCarriageY,
+    bedCarriageY: bedCarriageX,
+    gantryZ: zCarriageBridge,
+    extruderCarriageX: printHeadCarriageY,
+    nozzleTipAnchor,
     blTouchProbe,
     blTouchPin: blTouchProbe.getObjectByName('BLTouchPin') ?? null,
     coolingFan,
@@ -1039,11 +1398,12 @@ function bindNodesFromScene(root: THREE.Group): PrinterRigNodes | null {
     leftLeadscrew,
     rightLeadscrew,
     bedKnobs: {
-      fl: root.getObjectByName('BedKnob_FL') ?? null,
-      fr: root.getObjectByName('BedKnob_FR') ?? null,
-      bl: root.getObjectByName('BedKnob_BL') ?? null,
-      br: root.getObjectByName('BedKnob_BR') ?? null,
+      fl: ca.fl.knob,
+      fr: ca.fr.knob,
+      bl: ca.bl.knob,
+      br: ca.br.knob,
     },
+    cornerAssemblies: ca,
     nozzleConeMat,
     filamentCoreMat,
     extruderEntryAnchor,
@@ -1058,6 +1418,11 @@ function bindNodesFromScene(root: THREE.Group): PrinterRigNodes | null {
     lcdController,
     dynamicFilament,
     nozzleTipLocalY: 0,
+    dispose: () => {
+      dynamicFilament?.dispose();
+      lcdController?.dispose();
+      disposeObject3DTree(root);
+    },
   };
 }
 
@@ -1092,9 +1457,11 @@ let _lastFilamentEPos = NaN;
 let _lastNodesRef: PrinterRigNodes | null = null;
 
 /**
- * Updates physical printer kinematics (nozzle XYZ in mm), dual Z-leadscrew rotation,
- * cooling impeller spin, rotating spool & dynamic PTFE filament path tied strictly to ΔE,
- * and subtle hot nozzle amber feedback.
+ * Updates Cartesian FDM kinematics strictly:
+ * - BedCarriage_X moves strictly on X along twin horizontal linear rails (110 - clamp(x,0,220))
+ * - ZCarriageBridge glides strictly vertically along StandingPillars_Z (+Y)
+ * - PrintHeadCarriage_Y glides strictly along ZCarriageBridge Y-rail (110 - clamp(y,0,220))
+ * - 4 corner leveling thumbwheels spin and elongate/compress screws & springs smoothly in real time
  */
 export function updatePrinterRigKinematics(
   nodes: PrinterRigNodes,
@@ -1115,32 +1482,75 @@ export function updatePrinterRigKinematics(
     bedPresentationSlideZMm?: number;
   },
 ): void {
-  const worldX = poseMm[0] - 110;
-  const worldY = Math.max(0, poseMm[2]);
-  const worldZ = 110 - poseMm[1];
+  const clampedX = THREE.MathUtils.clamp(poseMm[0], 0, 220);
+  const clampedY = THREE.MathUtils.clamp(poseMm[1], 0, 220);
+  const clampedZ = THREE.MathUtils.clamp(poseMm[2], 0, 250);
 
-  nodes.gantryZ.position.y = worldY;
-  nodes.gantryZ.position.z = worldZ;
-  nodes.extruderCarriageX.position.x = worldX;
+  // Move X bed so printer coordinate X aligns strictly beneath printhead plane (world X = 0)
+  const bedWorldX = 110 - clampedX;
+  const headWorldY = clampedZ;
+  const headWorldZ = 110 - clampedY;
 
-  // BedCarriage_Y live physical corner leveling tilt, knob spin, Z-offset & presentation slide
-  if (liveState?.bedCornerOffsets) {
-    const c = liveState.bedCornerOffsets;
-    const avgTiltX = ((c.frontLeftMm + c.frontRightMm) - (c.backLeftMm + c.backRightMm)) * 0.5;
-    const avgTiltZ = ((c.frontRightMm + c.backRightMm) - (c.frontLeftMm + c.backLeftMm)) * 0.5;
-    nodes.bedCarriageY.rotation.x = THREE.MathUtils.clamp(avgTiltX * 0.015, -0.04, 0.04);
-    nodes.bedCarriageY.rotation.z = THREE.MathUtils.clamp(-avgTiltZ * 0.015, -0.04, 0.04);
-    if (nodes.bedKnobs.fl) nodes.bedKnobs.fl.rotation.y = c.frontLeftMm * 14;
-    if (nodes.bedKnobs.fr) nodes.bedKnobs.fr.rotation.y = c.frontRightMm * 14;
-    if (nodes.bedKnobs.bl) nodes.bedKnobs.bl.rotation.y = c.backLeftMm * 14;
-    if (nodes.bedKnobs.br) nodes.bedKnobs.br.rotation.y = c.backRightMm * 14;
+  nodes.bedCarriageX.position.set(bedWorldX, 0, liveState?.bedPresentationSlideZMm ?? 0);
+  nodes.zCarriageBridge.position.set(0, headWorldY, 0);
+  nodes.printHeadCarriageY.position.set(0, 0, headWorldZ);
+
+  // Real-time 4-corner screw/spring elongation + BedTiltGroup height & tilt plane fitting
+  const c = liveState?.bedCornerOffsets ?? {
+    frontLeftMm: 0,
+    frontRightMm: 0,
+    backLeftMm: 0,
+    backRightMm: 0,
+  };
+  const avgMm = (c.frontLeftMm + c.frontRightMm + c.backLeftMm + c.backRightMm) * 0.25;
+  const zShift = liveState?.zOffsetMm ? THREE.MathUtils.clamp(-liveState.zOffsetMm * 2.5, -1.6, 1.6) : 0;
+  const VIS_SCALE = 14.0;
+  const avgVisY = avgMm * VIS_SCALE + zShift;
+  const avgTiltX = ((c.frontLeftMm + c.frontRightMm) - (c.backLeftMm + c.backRightMm)) * 0.5;
+  const avgTiltZ = ((c.frontRightMm + c.backRightMm) - (c.frontLeftMm + c.backLeftMm)) * 0.5;
+
+  // Exact pitch/roll matching +/-92mm corner span (184mm total span)
+  const rx = THREE.MathUtils.clamp(Math.atan2(avgTiltX * VIS_SCALE, 184), -0.08, 0.08);
+  const rz = THREE.MathUtils.clamp(Math.atan2(-avgTiltZ * VIS_SCALE, 184), -0.08, 0.08);
+  nodes.bedTiltGroup.position.set(0, avgVisY, 0);
+  nodes.bedTiltGroup.rotation.set(rx, 0, rz);
+
+  const cornerEntries: [keyof typeof nodes.cornerAssemblies, number, number, number][] = [
+    ['fl', c.frontLeftMm, -92, 92],
+    ['fr', c.frontRightMm, 92, 92],
+    ['bl', c.backLeftMm, -92, -92],
+    ['br', c.backRightMm, 92, -92],
+  ];
+  const SPIDER_TOP_Y = -15.5;
+  const NOMINAL_SPRING_H = 14.0;
+  const SCREW_BOTTOM_Y = -27.5;
+  for (const [k, offsetMm, wx, wz] of cornerEntries) {
+    const asm = nodes.cornerAssemblies[k];
+    // Compute exact local underside Y of aluminumHeaterBed (local y = -5.0) at (wx, wz)
+    const cornerUndersideY = Math.max(
+      SPIDER_TOP_Y + 4.5,
+      avgVisY - 5.0 + wz * Math.sin(rx) - wx * Math.sin(rz),
+    );
+    const gapH = Math.max(4.5, Math.min(24.0, cornerUndersideY - SPIDER_TOP_Y));
+    const stretchRatio = gapH / NOMINAL_SPRING_H;
+    if (asm.knob) {
+      asm.knob.rotation.y = -offsetMm * 32;
+    }
+    if (asm.spring) {
+      asm.spring.position.y = SPIDER_TOP_Y;
+      asm.spring.scale.set(1, stretchRatio, 1);
+    }
+    if (asm.screwShaft) {
+      // Top is strictly flush with aluminumHeaterBed underside (never pierces buildSheet); bottom extends 3mm below thumbwheel
+      const shaftLen = Math.max(12.0, cornerUndersideY - SCREW_BOTTOM_Y);
+      const shaftScaleY = shaftLen / 22.0;
+      asm.screwShaft.scale.set(1, shaftScaleY, 1);
+      asm.screwShaft.position.y = cornerUndersideY - shaftLen * 0.5;
+    }
   }
-  const zShift = liveState?.zOffsetMm ? THREE.MathUtils.clamp(-liveState.zOffsetMm * 2.0, -1.2, 1.2) : 0;
-  nodes.bedCarriageY.position.y = zShift;
-  nodes.bedCarriageY.position.z = liveState?.bedPresentationSlideZMm ?? 0;
 
   // Dual leadscrews rotate proportionally to Z height (8mm lead per rev)
-  const screwAngle = (worldY / 8) * Math.PI * 2;
+  const screwAngle = (headWorldY / 8) * Math.PI * 2;
   if (nodes.leftLeadscrew) nodes.leftLeadscrew.rotation.y = screwAngle;
   if (nodes.rightLeadscrew) nodes.rightLeadscrew.rotation.y = screwAngle;
 
@@ -1152,18 +1562,18 @@ export function updatePrinterRigKinematics(
   // Rotate filament spool proportionally to extruder ΔE coordinate
   nodes.spoolHolder.rotation.z = -ePosMm * 0.032;
 
-  // Update dynamic curved PTFE & inner visible filament strand only when pose or E moved
+  // Dynamic PTFE & visible filament path tracking PrintHeadCarriage_Y
   const poseMoved =
     nodes !== _lastNodesRef ||
-    Math.abs(worldX - _lastFilamentPoseX) > 0.04 ||
-    Math.abs(worldY - _lastFilamentPoseY) > 0.04 ||
-    Math.abs(worldZ - _lastFilamentPoseZ) > 0.04 ||
+    Math.abs(bedWorldX - _lastFilamentPoseX) > 0.04 ||
+    Math.abs(headWorldY - _lastFilamentPoseY) > 0.04 ||
+    Math.abs(headWorldZ - _lastFilamentPoseZ) > 0.04 ||
     Math.abs(ePosMm - _lastFilamentEPos) > 1e-4;
   if (nodes.dynamicFilament && poseMoved) {
     _lastNodesRef = nodes;
-    _lastFilamentPoseX = worldX;
-    _lastFilamentPoseY = worldY;
-    _lastFilamentPoseZ = worldZ;
+    _lastFilamentPoseX = bedWorldX;
+    _lastFilamentPoseY = headWorldY;
+    _lastFilamentPoseZ = headWorldZ;
     _lastFilamentEPos = ePosMm;
     nodes.root.updateMatrixWorld(true);
     nodes.extruderEntryAnchor.getWorldPosition(_entryWorld);
@@ -1171,7 +1581,7 @@ export function updatePrinterRigKinematics(
     nodes.dynamicFilament.update(_entryWorld, ePosMm);
   }
 
-  // Physically meaningful subtle warm amber tint on heated brass nozzle above 110°C (or high target)
+  // Physically meaningful subtle warm amber tint on heated brass nozzle above 110°C
   const effectiveHeatTemp = Math.max(nozzleTempActual, (liveState?.nozzleTempTarget ?? 0) * 0.55);
   if (nodes.nozzleConeMat) {
     const heatNorm = THREE.MathUtils.clamp((effectiveHeatTemp - 110) / 140, 0, 1);
@@ -1206,9 +1616,4 @@ export function updatePrinterRigKinematics(
   setLed(nodes.endstopMaterials.x, (endstopFlags & 1) !== 0);
   setLed(nodes.endstopMaterials.y, (endstopFlags & 2) !== 0);
   setLed(nodes.endstopMaterials.z, (endstopFlags & 4) !== 0);
-
-  if (nodes.blTouchPin) {
-    const deployed = (endstopFlags & 8) !== 0;
-    nodes.blTouchPin.position.y = deployed ? -17 : -10;
-  }
 }

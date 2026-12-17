@@ -25,6 +25,7 @@ export function evaluateLabProgress(state: LabStoreState): LabEvaluationResult {
     state.slicedGcode.length > 0 &&
     (state.currentLayer >= 1 ||
       state.lifecycleState === SimLifecycleState.PRINTING ||
+      state.lifecycleState === SimLifecycleState.FINISHING ||
       state.lifecycleState === SimLifecycleState.COOLDOWN ||
       state.lifecycleState === SimLifecycleState.COMPLETED);
 

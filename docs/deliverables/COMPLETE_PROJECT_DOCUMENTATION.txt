@@ -5,20 +5,19 @@ COMPLETE SYSTEM ARCHITECTURE, ALGORITHMS & LINE-BY-LINE CODE DOCUMENTATION
 
 1. PROJECT OVERVIEW & PLAIN-ENGLISH WORKING GUIDE
 --------------------------------------------------------------------------------
-The 3D Printing Virtual Lab is a 100% client-side, local-first FDM 3D printing
-studio, Rust/WASM slicer, physics simulator, and AI tutor running at $0/month
-server compute cost via static Cloudflare Pages hosting in Light & Dark modes.
-1) Prepare (Viewport A): Pick a Default sample, design unlimited Solid/Hole
-   parametric assemblies via manifold-3d CSG in Create mode, or Import .stl/
-   .obj/.3mf/.glb/.gcode. Adjust PLA/PETG/ABS, layer height, Grid/Honeycomb/
-   Gyroid infill density + angle, or grounded Tree/Standard supports live.
-2) Print (Viewport B): Send G-Code to the 3D Printer. sim.worker.ts runs G28
-   homing, G29 5x5 bed probing, continuous PID + natural/forced convection ODE
-   thermal dynamics (even when cooling fan is 0%), live spool rotation, flexing
-   PTFE path, O(1) non-duplicating layer scrubbing, and real-time fault physics.
-3) Finish: Completed part and printed supports stay on the bed. Inspect
-   real-data End Result Analysis (Float/Drag, Dock, Cut x, auto-dismiss on view
-   change), Clean Up Supports, export .json/.gcode, or Remove Part & Print New.
+The 3D Printing Virtual Lab is a 100% client-side, local-first Multi-Process (FDM,
+SLS, SLA) 3D printing studio, Rust/WASM slicer, physics simulator, and AI tutor
+at $0/month server compute cost via Cloudflare Pages in Light & Dark modes.
+1) Prepare (Viewport A): Pick FDM (PLA/PETG/ABS), SLS (PA12/AlSi10Mg/Ti6Al4V),
+   or SLA (Standard/Tough/High-Temp UV Resin). Select Default models, build
+   Solid/Hole CSG assemblies in Create, or Import multi-100k STL/OBJ/3MF/GLB.
+2) Print (Viewport B): Send toolpaths to FDM (X-bed / Y-Z head + elongating
+   leveling screws + continuous G28 homing + sub-melt temp safety), SLS (Z-piston
+   + X-Y galvo laser + recoater roller), or SLA (inverted submerge -> 405nm UV
+   LCD slice mask -> peel lift). Hover any hardware assembly >7s for details.
+3) Finish: Clean printer-free inspection stage with glass-shatter support
+   removal (InstancedMesh), SLS Dust Clearing, SLA IPA Wash Tank + UV Cure
+   Chamber, calibrated MPa/Ra Engineering Analysis (Float/Dock/Cut/Auto-dismiss).
 
 2. COMPLETE SYSTEM ARCHITECTURE & CONSTRAINTS
 --------------------------------------------------------------------------------
@@ -133,76 +132,88 @@ Role: Barrel re-exporting types, binary command ring buffer, SharedArrayBuffer l
 [FILE] packages/protocol/src/protocol.test.ts (111 lines)
 Role: Unit tests verifying lossless command packing, SharedArrayBuffer telemetry/bead ring reads, and polymer Tg constants.
 
-[FILE] packages/protocol/src/rpc.ts (262 lines)
+[FILE] packages/protocol/src/rpc.ts (282 lines)
 Role: Typed postMessage request/response unions for slicer.worker.ts, sim.worker.ts, and ai.worker.ts.
 Key Declarations & Line Anchors:
-  L  16: SlicerRequest -> export type SlicerRequest =
-  L  38: TreeBranchSegmentBatch -> export interface TreeBranchSegmentBatch {
-  L  45: ToolpathVertexBatch -> export interface ToolpathVertexBatch {
-  L  52: SlicerResponse -> export type SlicerResponse =
-  L  99: SimRequest -> export type SimRequest =
-  L 164: SimResponse -> export type SimResponse =
-  L 199: CitationChunk -> export interface CitationChunk {
-  L 208: AssistantResponsePayload -> export interface AssistantResponsePayload {
-  L 218: AiRequest -> export type AiRequest =
-  L 237: AiResponse -> export type AiResponse =
+  L  19: SlicerRequest -> export type SlicerRequest =
+  L  41: TreeBranchSegmentBatch -> export interface TreeBranchSegmentBatch {
+  L  48: ToolpathVertexBatch -> export interface ToolpathVertexBatch {
+  L  55: SlicerProgressStage -> export type SlicerProgressStage = 'parsing' | 'preparing' | 'slicing' | 'supports' | 'toolpaths'
+  L  57: SlicerResponse -> export type SlicerResponse =
+  L 112: SimRequest -> export type SimRequest =
+  L 184: SimResponse -> export type SimResponse =
+  L 219: CitationChunk -> export interface CitationChunk {
+  L 228: AssistantResponsePayload -> export interface AssistantResponsePayload {
+  L 238: AiRequest -> export type AiRequest =
+  L 257: AiResponse -> export type AiResponse =
 
-[FILE] packages/protocol/src/sab.ts (331 lines)
-Role: SharedArrayBuffer atomic header slots, 36-slot 60Hz telemetry layout (including partTempC & heatBuildupSeverity), bed mesh, and packed bead ring buffer.
+[FILE] packages/protocol/src/sab.ts (391 lines)
+Role: SharedArrayBuffer atomic header slots, 40-slot 60Hz multi-process telemetry layout, bed mesh, and packed bead ring buffer.
 Key Declarations & Line Anchors:
-  L   4: SimLifecycleState -> export const SimLifecycleState = {
-  L  17: SimLifecycleCode -> export type SimLifecycleCode = (typeof SimLifecycleState)[keyof typeof SimLifecycleState];
-  L  19: LIFECYCLE_LABELS -> export const LIFECYCLE_LABELS: Record<SimLifecycleCode, string> = {
-  L  32: FaultMask -> export const FaultMask = {
-  L  43: decodeFaultMask -> export function decodeFaultMask(mask: number): FaultType[] {
-  L  55: EndstopBit -> export const EndstopBit = {
-  L  62: SAB_HEADER_SLOTS -> export const SAB_HEADER_SLOTS = 16; // 64 bytes
-  L  63: SAB_TELEMETRY_SLOTS -> export const SAB_TELEMETRY_SLOTS = 36; // 144 bytes
-  L  64: SAB_BED_MESH_SLOTS -> export const SAB_BED_MESH_SLOTS = 25; // 100 bytes (padded to 128)
-  L  65: BEAD_FLOAT_STRIDE -> export const BEAD_FLOAT_STRIDE = 10;
-  L  66: DEFAULT_BEAD_RING_CAPACITY -> export const DEFAULT_BEAD_RING_CAPACITY = 65536;
-  L  68: SAB_HEADER_OFFSET -> export const SAB_HEADER_OFFSET = 0;
-  L  69: SAB_TELEMETRY_OFFSET -> export const SAB_TELEMETRY_OFFSET = 64;
-  L  70: SAB_BED_MESH_OFFSET -> export const SAB_BED_MESH_OFFSET = 208;
-  L  71: SAB_BEAD_RING_OFFSET -> export const SAB_BEAD_RING_OFFSET = 336;
-  L  73: computeSabByteLength -> export function computeSabByteLength(beadRingCapacity = DEFAULT_BEAD_RING_CAPACITY): number {
-  L  77: HeaderSlot -> export const HeaderSlot = {
-  L  93: TelemetrySlot -> export const TelemetrySlot = {
-  L 130: BeadSegment -> export interface BeadSegment {
-  L 144: TelemetryFrameSnapshot -> export interface TelemetryFrameSnapshot {
-  L 195: TransferableFrameBatch -> export interface TransferableFrameBatch {
-  L 202: SabViews -> export interface SabViews {
-  L 211: createSabViews -> export function createSabViews(
-  L 226: packBeadSegment -> export function packBeadSegment(
-  L 244: unpackBeadSegment -> export function unpackBeadSegment(source: Float32Array, slotIndex: number): BeadSegment {
-  L 264: readSnapshotFromArrays -> export function readSnapshotFromArrays(
-  L 324: isCrossOriginIsolatedCapable -> export function isCrossOriginIsolatedCapable(): boolean {
+  L   9: SimLifecycleState -> export const SimLifecycleState = {
+  L  23: SimLifecycleCode -> export type SimLifecycleCode = (typeof SimLifecycleState)[keyof typeof SimLifecycleState];
+  L  25: LIFECYCLE_LABELS -> export const LIFECYCLE_LABELS: Record<SimLifecycleCode, string> = {
+  L  39: FaultMask -> export const FaultMask = {
+  L  51: decodeFaultMask -> export function decodeFaultMask(mask: number): FaultType[] {
+  L  64: EndstopBit -> export const EndstopBit = {
+  L  71: SAB_HEADER_SLOTS -> export const SAB_HEADER_SLOTS = 16; // 64 bytes
+  L  72: SAB_TELEMETRY_SLOTS -> export const SAB_TELEMETRY_SLOTS = 40; // 160 bytes
+  L  73: SAB_BED_MESH_SLOTS -> export const SAB_BED_MESH_SLOTS = 25; // 100 bytes (padded to 128)
+  L  74: BEAD_FLOAT_STRIDE -> export const BEAD_FLOAT_STRIDE = 10;
+  L  75: DEFAULT_BEAD_RING_CAPACITY -> export const DEFAULT_BEAD_RING_CAPACITY = 65536;
+  L  77: SAB_HEADER_OFFSET -> export const SAB_HEADER_OFFSET = 0;
+  L  78: SAB_TELEMETRY_OFFSET -> export const SAB_TELEMETRY_OFFSET = 64;
+  L  79: SAB_BED_MESH_OFFSET -> export const SAB_BED_MESH_OFFSET = 224;
+  L  80: SAB_BEAD_RING_OFFSET -> export const SAB_BEAD_RING_OFFSET = 352;
+  L  82: computeSabByteLength -> export function computeSabByteLength(beadRingCapacity = DEFAULT_BEAD_RING_CAPACITY): number {
+  L  86: HeaderSlot -> export const HeaderSlot = {
+  L 105: ProcessTypeCode -> export const ProcessTypeCode = {
+  L 111: ProcessStageCode -> export const ProcessStageCode = {
+  L 121: encodeProcessType -> export function encodeProcessType(p: PrinterProcessType): number {
+  L 125: decodeProcessType -> export function decodeProcessType(code: number): PrinterProcessType {
+  L 129: TelemetrySlot -> export const TelemetrySlot = {
+  L 172: BeadSegment -> export interface BeadSegment {
+  L 186: TelemetryFrameSnapshot -> export interface TelemetryFrameSnapshot {
+  L 246: TransferableFrameBatch -> export interface TransferableFrameBatch {
+  L 253: SabViews -> export interface SabViews {
+  L 262: createSabViews -> export function createSabViews(
+  L 277: packBeadSegment -> export function packBeadSegment(
+  ... (+3 additional declarations)
 
-[FILE] packages/protocol/src/types.ts (254 lines)
-Role: Canonical TypeScript domain types, PLA/PETG/ABS thermal/Tg profiles, 6-fault diagnostics (including heat_buildup), and lab scenario metadata.
+[FILE] packages/protocol/src/types.ts (421 lines)
+Role: Canonical TypeScript domain types for FDM/SLS/SLA processes, PLA/PETG/ABS minMeltNozzleTemp guards, SLS alloys, SLA 405nm resins, and lab scenarios.
 Key Declarations & Line Anchors:
-  L   1: PolymerId -> export type PolymerId = 'PLA' | 'PETG' | 'ABS';
-  L   3: PolymerProfile -> export interface PolymerProfile {
-  L  24: POLYMER_PROFILES -> export const POLYMER_PROFILES: Record<PolymerId, PolymerProfile> = {
-  L  87: InfillPattern -> export type InfillPattern = 'grid' | 'honeycomb' | 'gyroid';
-  L  88: SupportStyle -> export type SupportStyle = 'tree' | 'standard';
-  L  89: FilamentFinish -> export type FilamentFinish = 'off-white' | 'cool-gray' | 'charcoal';
-  L  90: PostPrintStage -> export type PostPrintStage = 'none' | 'completed' | 'cleaning' | 'cleaned';
-  L  92: SlicerParams -> export interface SlicerParams {
-  L 120: DEFAULT_SLICER_PARAMS -> export const DEFAULT_SLICER_PARAMS: SlicerParams = {
-  L 148: BedCornerOffsets -> export interface BedCornerOffsets {
-  L 155: MachineConfig -> export interface MachineConfig {
-  L 169: DEFAULT_MACHINE_CONFIG -> export const DEFAULT_MACHINE_CONFIG: MachineConfig = {
-  L 188: CameraPreset -> export type CameraPreset = 'isometric' | 'nozzle' | 'top' | 'cross-section';
-  L 190: LabScenarioId -> export type LabScenarioId =
-  L 199: FaultType -> export type FaultType =
-  L 207: DiagnosticSeverity -> export type DiagnosticSeverity = 'info' | 'warning' | 'critical';
-  L 209: DiagnosticEvent -> export interface DiagnosticEvent {
-  L 220: SanitizedLabTelemetry -> export interface SanitizedLabTelemetry {
-  L 247: InferenceTier -> export type InferenceTier = 'webgpu' | 'cpu-wasm' | 'extractive';
-  L 249: ModelTransform -> export interface ModelTransform {
+  L   1: PrinterProcessType -> export type PrinterProcessType = 'fdm' | 'sls' | 'sla';
+  L   3: PRINTER_PROCESS_LABELS -> export const PRINTER_PROCESS_LABELS: Record<PrinterProcessType, string> = {
+  L   9: SlsMaterialId -> export type SlsMaterialId = 'PA12' | 'AlSi10Mg' | 'Ti6Al4V';
+  L  11: SlsMaterialProfile -> export interface SlsMaterialProfile {
+  L  24: SLS_MATERIALS -> export const SLS_MATERIALS: Record<SlsMaterialId, SlsMaterialProfile> = {
+  L  63: SlsProcessConfig -> export interface SlsProcessConfig {
+  L  72: DEFAULT_SLS_CONFIG -> export const DEFAULT_SLS_CONFIG: SlsProcessConfig = {
+  L  81: SlaResinId -> export type SlaResinId = 'STANDARD' | 'TOUGH_ABS' | 'HIGH_TEMP';
+  L  83: SlaResinProfile -> export interface SlaResinProfile {
+  L  97: SLA_MATERIALS -> export const SLA_MATERIALS: Record<SlaResinId, SlaResinProfile> = {
+  L 139: SlaProcessConfig -> export interface SlaProcessConfig {
+  L 151: DEFAULT_SLA_CONFIG -> export const DEFAULT_SLA_CONFIG: SlaProcessConfig = {
+  L 163: PolymerId -> export type PolymerId = 'PLA' | 'PETG' | 'ABS';
+  L 165: PolymerProfile -> export interface PolymerProfile {
+  L 187: POLYMER_PROFILES -> export const POLYMER_PROFILES: Record<PolymerId, PolymerProfile> = {
+  L 253: InfillPattern -> export type InfillPattern = 'grid' | 'honeycomb' | 'gyroid';
+  L 254: SupportStyle -> export type SupportStyle = 'tree' | 'standard';
+  L 255: FilamentFinish -> export type FilamentFinish = 'off-white' | 'cool-gray' | 'charcoal';
+  L 256: PostPrintStage -> export type PostPrintStage = 'none' | 'completed' | 'cleaning' | 'cleaned';
+  L 258: SlicerParams -> export interface SlicerParams {
+  L 286: DEFAULT_SLICER_PARAMS -> export const DEFAULT_SLICER_PARAMS: SlicerParams = {
+  L 314: BedCornerOffsets -> export interface BedCornerOffsets {
+  L 321: MachineConfig -> export interface MachineConfig {
+  L 335: DEFAULT_MACHINE_CONFIG -> export const DEFAULT_MACHINE_CONFIG: MachineConfig = {
+  L 354: CameraPreset -> export type CameraPreset = 'isometric' | 'nozzle' | 'top' | 'cross-section';
+  L 356: LabScenarioId -> export type LabScenarioId =
+  L 365: FaultType -> export type FaultType =
+  L 374: DiagnosticSeverity -> export type DiagnosticSeverity = 'info' | 'warning' | 'critical';
+  ... (+4 additional declarations)
 
-[FILE] crates/slicer-wasm/src/contour_slicer.rs (257 lines)
+[FILE] crates/slicer-wasm/src/contour_slicer.rs (420 lines)
 Role: O(N + K) edge-bucket Z-plane triangle intersection and quantized closed-loop contour chaining.
 Key Declarations & Line Anchors:
   L   5: Point2 -> pub struct Point2 {
@@ -212,8 +223,12 @@ Key Declarations & Line Anchors:
   L  37: Seg2 -> struct Seg2 {
   L  42: quantize_pt -> fn quantize_pt(p: Point2) -> (i64, i64) {
   L  46: intersect_triangle_z -> fn intersect_triangle_z(
-  L 110: chain_segments_into_loops -> fn chain_segments_into_loops(segments: &[Seg2]) -> Vec<ContourLoop> {
-  L 186: slice_mesh_contours -> pub fn slice_mesh_contours(
+  L 110: point_segment_dist_sq -> fn point_segment_dist_sq(p: Point2, a: Point2, b: Point2) -> f32 {
+  L 123: rdp_open_chain -> fn rdp_open_chain(pts: &[Point2], eps_sq: f32) -> Vec<Point2> {
+  L 162: simplify_rdp_closed -> pub fn simplify_rdp_closed(pts: &[Point2], epsilon_mm: f32) -> Vec<Point2> {
+  L 215: coarse_key -> fn coarse_key(p: Point2) -> (i32, i32) {
+  L 219: chain_segments_into_loops -> fn chain_segments_into_loops(segments: &[Seg2]) -> Vec<ContourLoop> {
+  L 325: slice_mesh_contours -> pub fn slice_mesh_contours(
 
 [FILE] crates/slicer-wasm/src/gcode_emitter.rs (112 lines)
 Role: Marlin/Klipper G-code emitter with ;LAYER: and ;TYPE: tags and stadium-bead volumetric E-extrusion math.
@@ -223,7 +238,7 @@ Key Declarations & Line Anchors:
   L  42: emit_end_gcode -> pub fn emit_end_gcode() -> &'static str {
   L  46: emit_layer_gcode -> pub fn emit_layer_gcode(
 
-[FILE] crates/slicer-wasm/src/lib.rs (445 lines)
+[FILE] crates/slicer-wasm/src/lib.rs (540 lines)
 Role: wasm-bindgen entry point orchestrating mesh repair, contour slicing, grounded organic tree supports, toolpath planning, and streaming 10-layer batches.
 Key Declarations & Line Anchors:
   L  17: WasmSlicerConfig -> pub struct WasmSlicerConfig {
@@ -235,7 +250,7 @@ Key Declarations & Line Anchors:
   L  82: validate_and_align_mesh -> pub fn validate_and_align_mesh(
   L  94: slice_mesh_streaming -> pub fn slice_mesh_streaming(
 
-[FILE] crates/slicer-wasm/src/mesh_repair.rs (175 lines)
+[FILE] crates/slicer-wasm/src/mesh_repair.rs (187 lines)
 Role: Watertightness half-edge check, degenerate triangle removal, minZ=0 bed alignment, and overhang area ratio.
 Key Declarations & Line Anchors:
   L   4: Vec3 -> pub struct Vec3 {
@@ -243,7 +258,7 @@ Key Declarations & Line Anchors:
   L  17: MeshValidationReport -> pub struct MeshValidationReport {
   L  28: repair_and_align_mesh -> pub fn repair_and_align_mesh(
 
-[FILE] crates/slicer-wasm/src/toolpath_planner.rs (568 lines)
+[FILE] crates/slicer-wasm/src/toolpath_planner.rs (595 lines)
 Role: Clipper2 inward perimeter offsetting and pattern-accurate Grid, Honeycomb, and Gyroid infill with Infill Angle rotation.
 Key Declarations & Line Anchors:
   L   7: CLIP_SCALE -> const CLIP_SCALE: f64 = 1000.0;
@@ -257,11 +272,11 @@ Key Declarations & Line Anchors:
   L 129: paths_bbox -> fn paths_bbox(paths: &Paths64) -> (f64, f64, f64, f64) {
   L 147: clip_open_lines_to_region -> fn clip_open_lines_to_region(
   L 202: generate_rotated_hatch_lines -> fn generate_rotated_hatch_lines(
-  L 250: generate_honeycomb_paths -> fn generate_honeycomb_paths(
-  L 292: LayerPlanParams -> pub struct LayerPlanParams {
-  L 310: plan_layer_toolpaths -> pub fn plan_layer_toolpaths(
+  L 252: generate_honeycomb_paths -> fn generate_honeycomb_paths(
+  L 294: LayerPlanParams -> pub struct LayerPlanParams {
+  L 312: plan_layer_toolpaths -> pub fn plan_layer_toolpaths(
 
-[FILE] crates/slicer-wasm/src/tree_support.rs (571 lines)
+[FILE] crates/slicer-wasm/src/tree_support.rs (581 lines)
 Role: Vanek/Rahm organic tree support & standard column generator grounded cleanly at z=0 with 1x layerHeight Z-gap.
 Key Declarations & Line Anchors:
   L   8: CLIP_SCALE -> const CLIP_SCALE: f64 = 1000.0;
@@ -296,28 +311,34 @@ Role: Slide-over/docked AI Lab Assistant drawer with read-only telemetry context
 Key Declarations & Line Anchors:
   L   7: ChatbotDrawer -> export function ChatbotDrawer() {
 
-[FILE] apps/web/src/components/CommandBar.tsx (411 lines)
+[FILE] apps/web/src/components/CommandBar.tsx (442 lines)
 Role: Single-row responsive top header with Lab selector, 1->2->3 workflow pill, Telemetry & AI drawer triggers, Tutorial, Light/Dark toggle, Upload, Print, and Export.
 Key Declarations & Line Anchors:
-  L  26: CommandBar -> export const CommandBar = memo(function CommandBar() {
+  L  30: CommandBar -> export const CommandBar = memo(function CommandBar() {
 
-[FILE] apps/web/src/components/FinishPage.tsx (337 lines)
+[FILE] apps/web/src/components/FinishPage.tsx (443 lines)
 Role: Real-data End Result Analysis card featuring Cut (x) dismiss, Float/Dock draggable mode, auto-dismiss on view changes, support cleanup, and JSON/G-code export.
 Key Declarations & Line Anchors:
-  L  19: formatRealTime -> function formatRealTime(seconds: number): string {
-  L  28: FinishPage -> export const FinishPage = memo(function FinishPage() {
+  L  23: formatRealTime -> function formatRealTime(seconds: number): string {
+  L  32: FinishPage -> export const FinishPage = memo(function FinishPage() {
 
-[FILE] apps/web/src/components/ModelStudioPane.tsx (754 lines)
+[FILE] apps/web/src/components/ModelStudioPane.tsx (906 lines)
 Role: Viewport A (3D Model & Slicer Studio): Default/Create/Import source modes, reactive Layer Height/Infill/Supports sliders, layer preview scrubber, and Send G-Code handoff.
 Key Declarations & Line Anchors:
-  L  30: formatEta -> function formatEta(seconds: number): string {
-  L  39: ModelStudioPane -> export const ModelStudioPane = memo(function ModelStudioPane() {
+  L  35: formatEta -> function formatEta(seconds: number): string {
+  L  44: ModelStudioPane -> export const ModelStudioPane = memo(function ModelStudioPane() {
 
 [FILE] apps/web/src/components/MultiObjectCreatorPanel.tsx (588 lines)
 Role: Multi-object 3D model builder UI with hierarchy list, 10 parametric shapes, Transform gizmo shortcuts (W/E/R), Solid/Hole CSG booleans, Undo/Redo, and STL export.
 Key Declarations & Line Anchors:
   L  32: CREATOR_SHAPES -> const CREATOR_SHAPES: readonly { kind: CustomShapeKind; label: string }[] = [
   L  45: MultiObjectCreatorPanel -> export const MultiObjectCreatorPanel = memo(function MultiObjectCreatorPanel() {
+
+[FILE] apps/web/src/components/PartInspectorTooltip.tsx (89 lines)
+Role: Translucent edge-clamped 7-second hover part inspector modal showing FDM/SLS/SLA assembly name, uses, and print impact.
+Key Declarations & Line Anchors:
+  L   5: PartInspectorTooltipProps -> export interface PartInspectorTooltipProps {
+  L  13: PartInspectorTooltip -> export const PartInspectorTooltip = memo(function PartInspectorTooltip({
 
 [FILE] apps/web/src/components/StorageModal.tsx (108 lines)
 Role: OPFS/Cache API storage inspector with SHA-256 static asset integrity verification and one-click cache clear.
@@ -330,7 +351,7 @@ Key Declarations & Line Anchors:
   L   6: WINDOW_SAMPLES -> const WINDOW_SAMPLES = 120;
   L   8: TelemetryChart -> export function TelemetryChart() {
 
-[FILE] apps/web/src/components/TelemetryDrawer.tsx (190 lines)
+[FILE] apps/web/src/components/TelemetryDrawer.tsx (256 lines)
 Role: Zero-overlap right Telemetry, Diagnostics & Guided Labs 1-6 drawer (in-flow desktop flex column, z-40 mobile sheet).
 Key Declarations & Line Anchors:
   L  16: TelemetryDrawer -> export const TelemetryDrawer = memo(function TelemetryDrawer() {
@@ -342,18 +363,30 @@ Key Declarations & Line Anchors:
   L  11: STEPS -> const STEPS: TutorialStep[] = [
   L  59: TutorialOverlay -> export function TutorialOverlay() {
 
-[FILE] apps/web/src/components/ViewportPane.tsx (1479 lines)
+[FILE] apps/web/src/components/ViewportPane.tsx (2084 lines)
 Role: Viewport B (3D Printer Simulation): real-time machine calibration tabs, fan-off thermal warning banner, live bead deposition, bug-free layer scrubbing, and Post-Print bar.
 Key Declarations & Line Anchors:
-  L  51: CAMERA_PRESETS -> const CAMERA_PRESETS: { id: CameraPreset; label: string }[] = [
-  L  58: SPEED_OPTIONS -> const SPEED_OPTIONS = [1, 10, 50, 100];
-  L  60: MachineDockTab -> type MachineDockTab = 'none' | 'bed' | 'temps' | 'extrusion' | 'cooling';
-  L  62: ViewportPane -> export const ViewportPane = memo(function ViewportPane() {
+  L  60: CAMERA_PRESETS -> const CAMERA_PRESETS: { id: CameraPreset; label: string }[] = [
+  L  67: SPEED_OPTIONS -> const SPEED_OPTIONS = [1, 10, 50, 100];
+  L  69: MachineDockTab -> type MachineDockTab = 'none' | 'bed' | 'temps' | 'extrusion' | 'cooling';
+  L  71: ViewportPane -> export const ViewportPane = memo(function ViewportPane() {
+
+[FILE] apps/web/src/diagnostics/analysisEngine.test.ts (96 lines)
+Role: Unit tests verifying MPa, Ra, and Print Quality responsiveness to density, layer height, SLS dust clear, and SLA IPA+UV post-cure.
+Key Declarations & Line Anchors:
+  L  10: baseInput -> function baseInput() {
+
+[FILE] apps/web/src/diagnostics/analysisEngine.ts (308 lines)
+Role: Real-life calibrated engineering analyzer computing Material Used, Time, Tensile Strength (MPa), Surface Finish (Ra um), and Print Quality across FDM/SLS/SLA.
+Key Declarations & Line Anchors:
+  L  13: AnalysisInputState -> export interface AnalysisInputState {
+  L  33: RealLifePrintAnalytics -> export interface RealLifePrintAnalytics {
+  L  53: computeRealLifeEngineeringAnalysis -> export function computeRealLifeEngineeringAnalysis(state: AnalysisInputState): RealLifePrintAnal
 
 [FILE] apps/web/src/diagnostics/labEvaluator.test.ts (124 lines)
 Role: Unit tests verifying deterministic pass/fail criteria across Labs 1-6.
 
-[FILE] apps/web/src/diagnostics/labEvaluator.ts (245 lines)
+[FILE] apps/web/src/diagnostics/labEvaluator.ts (246 lines)
 Role: Deterministic auto-grader evaluating objective checklists for Sandbox + Labs 1 through 6.
 Key Declarations & Line Anchors:
   L   4: EvaluatedObjective -> export interface EvaluatedObjective {
@@ -376,34 +409,35 @@ Key Declarations & Line Anchors:
   L  45: inspectLocalStorageInventory -> export async function inspectLocalStorageInventory(verifyStaticAssets = false): Promise<StorageI
   L 130: clearAllLocalCachesAndOpfs -> export async function clearAllLocalCachesAndOpfs(): Promise<void> {
 
-[FILE] apps/web/src/store/useLabStore.ts (1379 lines)
+[FILE] apps/web/src/store/useLabStore.ts (1443 lines)
 Role: Zustand store managing dual viewports, customObjects[] with 30-step Undo/Redo & CSG bake, slicer/machine state, auto-dismissing End Analysis state, and transientTelemetry.
 Key Declarations & Line Anchors:
-  L  38: TransformMode -> export type TransformMode = 'translate' | 'rotate' | 'scale';
-  L  39: ViewportLayoutMode -> export type ViewportLayoutMode = 'split' | 'max-model' | 'max-printer';
-  L  40: ModelSourceMode -> export type ModelSourceMode = 'default' | 'create' | 'import';
-  L  41: CreatorShapeKind -> export type CreatorShapeKind = LegacyCreatorShapeParams['kind'];
-  L  42: CreatorShapeParams -> export type CreatorShapeParams = LegacyCreatorShapeParams;
-  L  45: PrintAnalytics -> export interface PrintAnalytics {
-  L  54: SampleModelDescriptor -> export interface SampleModelDescriptor {
-  L  61: BASE_URL -> const BASE_URL = import.meta.env?.BASE_URL ?? '/';
-  L  63: SAMPLE_MODELS -> export const SAMPLE_MODELS: SampleModelDescriptor[] = [
-  L  90: LoadedModelMetadata -> export interface LoadedModelMetadata {
-  L 102: VisibilityFilters -> export interface VisibilityFilters {
-  L 109: ChatMessage -> export interface ChatMessage {
-  L 126: LabObjectiveState -> export interface LabObjectiveState {
-  L 132: LabDefinition -> export interface LabDefinition {
-  L 140: LAB_DEFINITIONS -> export const LAB_DEFINITIONS: Record<LabScenarioId, LabDefinition> = {
-  L 217: TransientTelemetry -> export interface TransientTelemetry {
-  L 263: transientTelemetry -> export const transientTelemetry: TransientTelemetry = {
-  L 309: ViewportActions -> export interface ViewportActions {
-  L 334: LabStoreState -> export interface LabStoreState {
-  L 527: DEFAULT_TRANSFORM -> const DEFAULT_TRANSFORM: ModelTransform = {
-  L 533: INITIAL_CUSTOM_BOX -> const INITIAL_CUSTOM_BOX: CustomObjectItem = {
-  L 540: cloneObjectsList -> function cloneObjectsList(list: CustomObjectItem[]): CustomObjectItem[] {
-  L 549: useLabStore -> export const useLabStore = create<LabStoreState>((set, get) => ({
-  L1243: computeRealLifeAnalytics -> export function computeRealLifeAnalytics(state: LabStoreState): PrintAnalytics {
-  L1348: buildSanitizedTelemetrySnapshot -> export function buildSanitizedTelemetrySnapshot(state: LabStoreState): SanitizedLabTelemetry {
+  L  51: TransformMode -> export type TransformMode = 'translate' | 'rotate' | 'scale';
+  L  52: ViewportLayoutMode -> export type ViewportLayoutMode = 'split' | 'max-model' | 'max-printer';
+  L  53: ModelSourceMode -> export type ModelSourceMode = 'default' | 'create' | 'import';
+  L  54: CreatorShapeKind -> export type CreatorShapeKind = LegacyCreatorShapeParams['kind'];
+  L  55: CreatorShapeParams -> export type CreatorShapeParams = LegacyCreatorShapeParams;
+  L  58: PrintAnalytics -> export type PrintAnalytics = RealLifePrintAnalytics;
+  L  60: SampleModelDescriptor -> export interface SampleModelDescriptor {
+  L  67: BASE_URL -> const BASE_URL = import.meta.env?.BASE_URL ?? '/';
+  L  69: SAMPLE_MODELS -> export const SAMPLE_MODELS: SampleModelDescriptor[] = [
+  L  96: LoadedModelMetadata -> export interface LoadedModelMetadata {
+  L 108: VisibilityFilters -> export interface VisibilityFilters {
+  L 115: ChatMessage -> export interface ChatMessage {
+  L 132: LabObjectiveState -> export interface LabObjectiveState {
+  L 138: LabDefinition -> export interface LabDefinition {
+  L 146: LAB_DEFINITIONS -> export const LAB_DEFINITIONS: Record<LabScenarioId, LabDefinition> = {
+  L 223: TransientTelemetry -> export interface TransientTelemetry {
+  L 278: transientTelemetry -> export const transientTelemetry: TransientTelemetry = {
+  L 333: ViewportActions -> export interface ViewportActions {
+  L 359: LabStoreState -> export interface LabStoreState {
+  L 570: getLiveSliceSignature -> export function getLiveSliceSignature(state: {
+  L 604: DEFAULT_TRANSFORM -> const DEFAULT_TRANSFORM: ModelTransform = {
+  L 610: INITIAL_CUSTOM_BOX -> const INITIAL_CUSTOM_BOX: CustomObjectItem = {
+  L 617: cloneObjectsList -> function cloneObjectsList(list: CustomObjectItem[]): CustomObjectItem[] {
+  L 626: useLabStore -> export const useLabStore = create<LabStoreState>((set, get) => ({
+  L1408: computeRealLifeAnalytics -> export function computeRealLifeAnalytics(state: LabStoreState): PrintAnalytics {
+  L1412: buildSanitizedTelemetrySnapshot -> export function buildSanitizedTelemetrySnapshot(state: LabStoreState): SanitizedLabTelemetry {
 
 [FILE] apps/web/src/utils/floatingDrag.ts (175 lines)
 Role: Unified GPU-accelerated Pointer Events hook (useFloatingDrag) with dynamic header clearance (getSafeMinTopPx) and viewport clamping.
@@ -424,7 +458,7 @@ Key Declarations & Line Anchors:
 [FILE] apps/web/src/viewport/ExtrusionPool.test.ts (111 lines)
 Role: Unit tests verifying 55,000+ bead packing (<15 slabs), 4-gon LOD switch, and non-duplicating forward/backward timeline scrubbing.
 
-[FILE] apps/web/src/viewport/ExtrusionPool.ts (1262 lines)
+[FILE] apps/web/src/viewport/ExtrusionPool.ts (1283 lines)
 Role: Chunked BufferGeometry extrusion pools (ExtrusionPool + SupportExtrusionPool) with TSL cooling sheen, defect shaders, and O(1) drawRange scrubbing.
 Key Declarations & Line Anchors:
   L  24: BEADS_PER_SLAB -> export const BEADS_PER_SLAB = 16384;
@@ -433,34 +467,48 @@ Key Declarations & Line Anchors:
   L  30: FEATURE_LUMA -> const FEATURE_LUMA: Record<number, number> = {
   L  41: Slab -> interface Slab {
   L  62: ExtrusionPool -> export class ExtrusionPool {
-  L1257: SupportExtrusionPool -> export class SupportExtrusionPool extends ExtrusionPool {
+  L1278: SupportExtrusionPool -> export class SupportExtrusionPool extends ExtrusionPool {
 
-[FILE] apps/web/src/viewport/ModelLoaders.test.ts (108 lines)
+[FILE] apps/web/src/viewport/FinishPostProcessStage.ts (374 lines)
+Role: Printer-free Finish Stage inspection plinth plus SLS powder dust clearing, SLA IPA Wash Tank bubbles, and 405nm UV Curing Chamber animations.
+Key Declarations & Line Anchors:
+  L   3: FinishAnimMode -> export type FinishAnimMode = 'none' | 'sls_dust' | 'sla_wash' | 'sla_cure';
+  L   5: ParticleState -> interface ParticleState {
+  L  15: PARTICLE_COUNT -> const PARTICLE_COUNT = 180;
+  L  17: FinishPostProcessStage -> export class FinishPostProcessStage {
+
+[FILE] apps/web/src/viewport/ModelLoaders.test.ts (139 lines)
 Role: Unit tests for STL parsing, overhang ratio sensitivity, Lay Flat orientation, and Z-up buffer extraction.
 Key Declarations & Line Anchors:
   L  14: sampleDir -> const sampleDir = path.resolve(
   L  19: loadSampleStl -> function loadSampleStl(filename: string): ArrayBuffer {
 
-[FILE] apps/web/src/viewport/ModelLoaders.ts (391 lines)
+[FILE] apps/web/src/viewport/ModelLoaders.ts (631 lines)
 Role: STL, OBJ, 3MF (fflate), and GLB loaders, three-mesh-bvh spatial index, Lay Flat on Face solver, and printer-space buffer extractor.
 Key Declarations & Line Anchors:
-  L   9: ParsedMeshResult -> export interface ParsedMeshResult {
-  L  17: mergeGroupGeometries -> function mergeGroupGeometries(root: THREE.Object3D): THREE.BufferGeometry {
-  L  67: checkWatertightHeuristic -> function checkWatertightHeuristic(geometry: THREE.BufferGeometry): boolean {
-  L 101: normalizeToYUpAndCenter -> function normalizeToYUpAndCenter(geometry: THREE.BufferGeometry, alreadyYUp = false): ParsedMesh
-  L 142: parseModelArrayBuffer -> export function parseModelArrayBuffer(buffer: ArrayBuffer, filename: string): ParsedMeshResult {
-  L 165: parseModelArrayBufferAsync -> export async function parseModelArrayBufferAsync(
-  L 180: OverhangStats -> export interface OverhangStats {
-  L 186: evaluateMeshMetrics -> export function evaluateMeshMetrics(
-  L 274: computeLayFlatQuaternion -> export function computeLayFlatQuaternion(
-  L 357: extractPrinterSpaceBuffers -> export function extractPrinterSpaceBuffers(
+  L  15: ParsedMeshResult -> export interface ParsedMeshResult {
+  L  30: getStlWorker -> function getStlWorker(): Worker | null {
+  L  40: buildDisplayLodGeometry -> function buildDisplayLodGeometry(
+  L  66: createIndependentGeometryView -> export function createIndependentGeometryView(
+  L  84: scheduleAsyncBvh -> export function scheduleAsyncBvh(geometry: THREE.BufferGeometry, triCount: number): void {
+  L 104: mergeGroupGeometries -> function mergeGroupGeometries(root: THREE.Object3D): THREE.BufferGeometry {
+  L 154: hashVertex32 -> function hashVertex32(x: number, y: number, z: number): number {
+  L 165: checkWatertightHeuristic -> function checkWatertightHeuristic(geometry: THREE.BufferGeometry): boolean {
+  L 214: normalizeToYUpAndCenter -> function normalizeToYUpAndCenter(geometry: THREE.BufferGeometry, alreadyYUp = false): ParsedMesh
+  L 273: parseModelArrayBuffer -> export function parseModelArrayBuffer(buffer: ArrayBuffer, filename: string): ParsedMeshResult {
+  L 296: parseStlOffThread -> function parseStlOffThread(
+  L 372: parseModelArrayBufferAsync -> export async function parseModelArrayBufferAsync(
+  L 394: OverhangStats -> export interface OverhangStats {
+  L 400: evaluateMeshMetrics -> export function evaluateMeshMetrics(
+  L 488: computeLayFlatQuaternion -> export function computeLayFlatQuaternion(
+  L 571: extractPrinterSpaceBuffers -> export function extractPrinterSpaceBuffers(
 
-[FILE] apps/web/src/viewport/ModelStudioScene.ts (751 lines)
+[FILE] apps/web/src/viewport/ModelStudioScene.ts (834 lines)
 Role: Interactive Model Studio Three.js scene supporting click-to-select raycasting, snap TransformControls, overhang shading, and STL/toolpath/support previews.
 Key Declarations & Line Anchors:
-  L  31: ModelStudioCallbacks -> export interface ModelStudioCallbacks {
-  L  51: createStudioBackdropTexture -> function createStudioBackdropTexture(themeMode: 'light' | 'dark'): THREE.CanvasTexture {
-  L  78: ModelStudioScene -> export class ModelStudioScene {
+  L  33: ModelStudioCallbacks -> export interface ModelStudioCallbacks {
+  L  53: createStudioBackdropTexture -> function createStudioBackdropTexture(themeMode: 'light' | 'dark'): THREE.CanvasTexture {
+  L  80: ModelStudioScene -> export class ModelStudioScene {
 
 [FILE] apps/web/src/viewport/ParametricModelCreator.test.ts (75 lines)
 Role: Unit tests verifying watertight box/tube extrusion, manifold-3d WASM hollow CSG hole subtraction, and binary STL roundtrip.
@@ -489,25 +537,63 @@ Key Declarations & Line Anchors:
   L 557: applyBooleanBakeAsync -> export async function applyBooleanBakeAsync(
   L 658: buildParametricShapeStl -> export function buildParametricShapeStl(params: LegacyCreatorShapeParams): {
 
-[FILE] apps/web/src/viewport/PrinterRig.ts (1209 lines)
-Role: Articulated Cartesian FDM printer digital twin (GLB + procedural fallback) with rotating spool, flexing PTFE path, LCD canvas, and 4 corner knobs.
+[FILE] apps/web/src/viewport/PrinterRig.ts (1588 lines)
+Role: Articulated X-bed / Y-Z head Cartesian FDM digital twin with 4 elongating/compressing corner leveling screws, springs, knurled knobs, LCD, PTFE, and part metadata.
 Key Declarations & Line Anchors:
   L   6: FILAMENT_FINISH_HEX -> export const FILAMENT_FINISH_HEX: Record<FilamentFinish, number> = {
-  L  12: DynamicFilamentPath -> export interface DynamicFilamentPath {
-  L  21: LcdDisplayController -> export interface LcdDisplayController {
-  L  34: PrinterRigNodes -> export interface PrinterRigNodes {
-  L  68: createBuildPlateTexture -> export function createBuildPlateTexture(): THREE.CanvasTexture {
-  L 152: createSpoolWindingTexture -> function createSpoolWindingTexture(): THREE.CanvasTexture {
-  L 178: createLeadscrewTexture -> function createLeadscrewTexture(): THREE.CanvasTexture {
-  L 201: createFilamentFlowTexture -> function createFilamentFlowTexture(): THREE.CanvasTexture {
-  L 221: createLcdDisplayController -> function createLcdDisplayController(): LcdDisplayController {
-  L 270: createDynamicFilamentPath -> function createDynamicFilamentPath(
-  L 468: buildProceduralPrinterRig -> export function buildProceduralPrinterRig(attachCanvasTexture = true): PrinterRigNodes {
-  L 907: bindNodesFromScene -> function bindNodesFromScene(root: THREE.Group): PrinterRigNodes | null {
-  L1058: loadPrinterRig -> export async function loadPrinterRig(
-  L1075: setPrinterFilamentFinish -> export function setPrinterFilamentFinish(nodes: PrinterRigNodes, finish: FilamentFinish): void {
-  L1081: _entryWorld -> const _entryWorld = new THREE.Vector3();
-  L1093: updatePrinterRigKinematics -> export function updatePrinterRigKinematics(
+  L  12: PrinterPartMetadata -> export interface PrinterPartMetadata {
+  L  20: tagPartHierarchy -> export function tagPartHierarchy(
+  L  33: disposeObject3DTree -> export function disposeObject3DTree(root: THREE.Object3D): void {
+  L  64: DynamicFilamentPath -> export interface DynamicFilamentPath {
+  L  73: LcdDisplayController -> export interface LcdDisplayController {
+  L  86: CornerLevelAssembly -> export interface CornerLevelAssembly {
+  L  92: PrinterRigNodes -> export interface PrinterRigNodes {
+  L 140: createBuildPlateTexture -> export function createBuildPlateTexture(): THREE.CanvasTexture {
+  L 218: createSpoolWindingTexture -> function createSpoolWindingTexture(): THREE.CanvasTexture {
+  L 243: createLeadscrewTexture -> function createLeadscrewTexture(): THREE.CanvasTexture {
+  L 266: createFilamentFlowTexture -> function createFilamentFlowTexture(): THREE.CanvasTexture {
+  L 285: createLcdDisplayController -> function createLcdDisplayController(): LcdDisplayController {
+  L 334: createHelicalSpringGeometry -> function createHelicalSpringGeometry(nominalHeight = 14): THREE.TubeGeometry {
+  L 348: createDynamicFilamentPath -> function createDynamicFilamentPath(
+  L 554: buildProceduralPrinterRig -> export function buildProceduralPrinterRig(attachCanvasTexture = true): PrinterRigNodes {
+  L1218: bindNodesFromScene -> function bindNodesFromScene(root: THREE.Group): PrinterRigNodes | null {
+  L1404: loadPrinterRig -> export async function loadPrinterRig(
+  L1421: setPrinterFilamentFinish -> export function setPrinterFilamentFinish(nodes: PrinterRigNodes, finish: FilamentFinish): void {
+  L1427: _entryWorld -> const _entryWorld = new THREE.Vector3();
+  L1441: updatePrinterRigKinematics -> export function updatePrinterRigKinematics(
+
+[FILE] apps/web/src/viewport/SlaPrinterRig.ts (529 lines)
+Role: Articulated MSLA 405nm UV resin rig with toggleable amber hood, resin vat + FEP, live 2D cross-section LCD mask projection, and inverted Z build plate.
+Key Declarations & Line Anchors:
+  L   5: SlaLcdController -> export interface SlaLcdController {
+  L  20: SlaMaskController -> export interface SlaMaskController {
+  L  30: SlaRigNodes -> export interface SlaRigNodes {
+  L  49: createSlaStatusLcdController -> function createSlaStatusLcdController(): SlaLcdController {
+  L 111: createSlaMaskController -> function createSlaMaskController(): SlaMaskController {
+  L 178: buildSlaPrinterRig -> export function buildSlaPrinterRig(): SlaRigNodes {
+  L 492: updateSlaRigKinematics -> export function updateSlaRigKinematics(
+
+[FILE] apps/web/src/viewport/SlsPrinterRig.ts (562 lines)
+Role: Articulated SLS powder chamber with Z build piston, side hopper/overflow, X-Y galvo scanning mirror, laser beam, and counter-rotating recoater roller.
+Key Declarations & Line Anchors:
+  L   5: SlsLcdController -> export interface SlsLcdController {
+  L  20: SlsRigNodes -> export interface SlsRigNodes {
+  L  40: createSlsBedGridTexture -> function createSlsBedGridTexture(): THREE.CanvasTexture {
+  L  75: createSlsLcdController -> function createSlsLcdController(): SlsLcdController {
+  L 137: buildSlsPrinterRig -> export function buildSlsPrinterRig(): SlsRigNodes {
+  L 495: _slsUp -> const _slsUp = new THREE.Vector3(0, 1, 0);
+  L 496: _slsOrigin -> const _slsOrigin = new THREE.Vector3(0, 208, 0);
+  L 497: _slsTarget -> const _slsTarget = new THREE.Vector3();
+  L 498: _slsDir -> const _slsDir = new THREE.Vector3();
+  L 500: updateSlsRigKinematics -> export function updateSlsRigKinematics(
+
+[FILE] apps/web/src/viewport/SupportShatterEffect.ts (239 lines)
+Role: Single-InstancedMesh glass-shatter support removal animation with fracture flash, radial velocity, -9.81 m/s2 gravity, floor bounce, fade, and disposal.
+Key Declarations & Line Anchors:
+  L   4: ShatterShardState -> interface ShatterShardState {
+  L  23: MAX_SHARDS -> const MAX_SHARDS = 240;
+  L  25: SHATTER_GRAVITY_MM_S2 -> const SHATTER_GRAVITY_MM_S2 = -9.81 * 48;
+  L  27: SupportShatterEffect -> export class SupportShatterEffect {
 
 [FILE] apps/web/src/viewport/SupportTreeMesh.ts (223 lines)
 Role: Progressive organic tree support branch mesh builder with dynamic capacity growth from 1,024 to 32,768 segments.
@@ -517,12 +603,25 @@ Key Declarations & Line Anchors:
   L   6: RADIAL_SIDES -> const RADIAL_SIDES = 8;
   L  13: SupportTreeMesh -> export class SupportTreeMesh {
 
-[FILE] apps/web/src/viewport/ViewportScene.ts (1139 lines)
+[FILE] apps/web/src/viewport/ViewportScene.ts (1654 lines)
 Role: Three.js WebGPURenderer + WebGL2 fallback printer scene with mobile DPR cap, Light/Dark lighting sync, context-loss recovery, and post-print animations.
 Key Declarations & Line Anchors:
-  L  43: ViewportCallbacks -> export interface ViewportCallbacks {
-  L  60: createStudioBackdropTexture -> function createStudioBackdropTexture(themeMode: 'light' | 'dark' = 'light'): THREE.CanvasTexture
-  L  82: ViewportScene -> export class ViewportScene {
+  L  64: ViewportCallbacks -> export interface ViewportCallbacks {
+  L  84: createStudioBackdropTexture -> function createStudioBackdropTexture(themeMode: 'light' | 'dark' = 'light'): THREE.CanvasTexture
+  L 106: ViewportScene -> export class ViewportScene {
+
+[FILE] apps/web/src/viewport/partHoverTracker.test.ts (53 lines)
+Role: Unit tests verifying strict >7000ms dwell gating and reset behavior.
+Key Declarations & Line Anchors:
+  L   5: NOZZLE_META -> const NOZZLE_META: PrinterPartMetadata = {
+  L  13: GALVO_META -> const GALVO_META: PrinterPartMetadata = {
+
+[FILE] apps/web/src/viewport/partHoverTracker.ts (97 lines)
+Role: Continuous >7000ms same-part hover dwell state machine with pointer leave, orbit, and dismissal reset.
+Key Declarations & Line Anchors:
+  L   4: HOVER_INSPECT_THRESHOLD_MS -> export const HOVER_INSPECT_THRESHOLD_MS = 7000;
+  L   6: ActivePartInspection -> export interface ActivePartInspection {
+  L  13: PartHoverTracker -> export class PartHoverTracker {
 
 [FILE] apps/web/src/viewport/studioBridge.ts (65 lines)
 Role: Shared reactive handle syncing sliced STL layers, per-segment G-code timeline, and live support trees between Viewport A and Viewport B.
@@ -586,42 +685,69 @@ Key Declarations & Line Anchors:
   L 227: buildExtractiveRagResponse -> export function buildExtractiveRagResponse(
   L 310: verifyLlmJsonResponse -> export function verifyLlmJsonResponse(
 
-[FILE] apps/web/src/workers/sim.worker.ts (223 lines)
+[FILE] apps/web/src/workers/meshParser.worker.ts (510 lines)
+Role: Supporting module in the 3D Printing Virtual Lab monorepo.
+Key Declarations & Line Anchors:
+  L   4: StlWorkerRequest -> export interface StlWorkerRequest {
+  L  11: StlWorkerProgress -> export interface StlWorkerProgress {
+  L  18: StlWorkerResponse -> export interface StlWorkerResponse {
+  L  33: StlWorkerError -> export interface StlWorkerError {
+  L  39: BED_W_MM -> const BED_W_MM = 220;
+  L  40: BED_D_MM -> const BED_D_MM = 220;
+  L  42: isLikelyBinaryStl -> function isLikelyBinaryStl(buffer: ArrayBuffer): boolean {
+  L  63: parseBinaryStlFast -> function parseBinaryStlFast(
+  L 155: parseAsciiStlStreaming -> function parseAsciiStlStreaming(
+  L 284: hashVertexKey -> function hashVertexKey(x: number, y: number, z: number): number {
+  L 295: normalizeAndComputeMetrics -> function normalizeAndComputeMetrics(
+
+[FILE] apps/web/src/workers/sim.worker.ts (236 lines)
 Role: Dedicated simulation Web Worker writing 60Hz telemetry and bead rings to SharedArrayBuffer or Transferable batches.
 Key Declarations & Line Anchors:
-  L  26: writeTelemetryToArrays -> function writeTelemetryToArrays(
-  L  88: publishFrame -> function publishFrame(newBeads: BeadSegment[]): void {
-  L 120: startLoop -> function startLoop(): void {
+  L  27: writeTelemetryToArrays -> function writeTelemetryToArrays(
+  L  98: publishFrame -> function publishFrame(newBeads: BeadSegment[]): void {
+  L 130: startLoop -> function startLoop(): void {
 
-[FILE] apps/web/src/workers/simBridge.ts (277 lines)
+[FILE] apps/web/src/workers/simBridge.ts (303 lines)
 Role: Main-thread bridge to sim.worker.ts handling SAB/Transferable polling, scrubEpoch filtering, and transientTelemetry updates.
 Key Declarations & Line Anchors:
-  L  22: SimBridgeCallbacks -> export interface SimBridgeCallbacks {
-  L  37: SimWorkerBridge -> export class SimWorkerBridge {
+  L  25: SimBridgeCallbacks -> export interface SimBridgeCallbacks {
+  L  40: SimWorkerBridge -> export class SimWorkerBridge {
 
-[FILE] apps/web/src/workers/simEngine.test.ts (320 lines)
+[FILE] apps/web/src/workers/simEngine.test.ts (478 lines)
 Role: Unit tests verifying G28/G29/thermal ramp, natural convection cooling at 0% fan, heat buildup fault, and deterministic scrubbing.
 
-[FILE] apps/web/src/workers/simEngine.ts (1171 lines)
+[FILE] apps/web/src/workers/simEngine.ts (1528 lines)
 Role: Fixed-timestep (1/120 s) FDM physics engine with continuous natural+forced convection ODE, partTempC heat buildup, and failure physics.
 Key Declarations & Line Anchors:
-  L  19: FIXED_DT -> const FIXED_DT = 1 / 120;
-  L  20: AMBIENT_TEMP_C -> const AMBIENT_TEMP_C = 24.0;
-  L  22: SimTickResult -> export interface SimTickResult {
-  L  36: FdmSimulationEngine -> export class FdmSimulationEngine {
-  L1168: deltaEClamp -> function deltaEClamp(v: number): number {
+  L  27: FIXED_DT -> const FIXED_DT = 1 / 120;
+  L  28: AMBIENT_TEMP_C -> const AMBIENT_TEMP_C = 24.0;
+  L  30: SimTickResult -> export interface SimTickResult {
+  L  44: FdmSimulationEngine -> export class FdmSimulationEngine {
+  L1525: deltaEClamp -> function deltaEClamp(v: number): number {
 
-[FILE] apps/web/src/workers/slicer.worker.ts (223 lines)
+[FILE] apps/web/src/workers/slaSimKernel.ts (223 lines)
+Role: Layer-by-layer inverted SLA simulation kernel driving vat submersion, 2D slice LCD UV exposure, and peel lift cycles.
+Key Declarations & Line Anchors:
+  L  11: SlaStepState -> export interface SlaStepState {
+  L  27: SlaSimKernel -> export class SlaSimKernel {
+
+[FILE] apps/web/src/workers/slicer.worker.ts (249 lines)
 Role: Web Worker running crates/slicer-wasm with monotonic jobId cancellation and 10-layer progressive batch streaming.
 Key Declarations & Line Anchors:
   L  16: ensureInitialized -> async function ensureInitialized(): Promise<void> {
   L  29: tryRepairWithManifold -> function tryRepairWithManifold(
 
-[FILE] apps/web/src/workers/slicerBridge.ts (100 lines)
+[FILE] apps/web/src/workers/slicerBridge.ts (103 lines)
 Role: Main-thread RPC bridge to slicer.worker.ts with zero-copy Transferable buffers and stale jobId cancellation.
 Key Declarations & Line Anchors:
   L   8: SlicerBridgeCallbacks -> export interface SlicerBridgeCallbacks {
-  L  20: SlicerWorkerBridge -> export class SlicerWorkerBridge {
+  L  21: SlicerWorkerBridge -> export class SlicerWorkerBridge {
+
+[FILE] apps/web/src/workers/slsSimKernel.ts (289 lines)
+Role: Layer-by-layer SLS simulation kernel driving Z piston indexing, cylindrical recoater sweep, and X-Y laser sintering.
+Key Declarations & Line Anchors:
+  L  12: SlsStepState -> export interface SlsStepState {
+  L  31: SlsSimKernel -> export class SlsSimKernel {
 
 [FILE] packages/kb-pipeline/scripts/build_index.mjs (234 lines)
 Role: Offline script chunking Markdown corpus and generating kb-index.orama.json and kb-centroids.json with bge-small-en-v1.5.

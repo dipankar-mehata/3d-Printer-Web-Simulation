@@ -3,6 +3,8 @@ import {
   Award,
   Clock,
   Download,
+  Droplets,
+  Gauge,
   GripHorizontal,
   Layers,
   Maximize2,
@@ -10,6 +12,8 @@ import {
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  Sun,
+  Wind,
   X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
@@ -32,9 +36,20 @@ export const FinishPage = memo(function FinishPage() {
   const dismissEndAnalysis = useLabStore((s) => s.dismissEndAnalysis);
   const setActiveMainView = useLabStore((s) => s.setActiveMainView);
 
+  const [postProcessBusy, setPostProcessBusy] = useState<'none' | 'sls_dust' | 'sla_wash' | 'sla_cure'>(
+    'none',
+  );
+
   const sliceSlice = useLabStore(
     useShallow((s) => ({
+      printerProcess: s.printerProcess,
+      slsConfig: s.slsConfig,
+      slaConfig: s.slaConfig,
+      slsPowderCleared: s.slsPowderCleared,
+      slaIpaWashed: s.slaIpaWashed,
+      slaUvCured: s.slaUvCured,
       slicer: s.slicer,
+      isCustomGcode: s.isCustomGcode,
       machine: s.machine,
       model: s.model,
       customGcodeName: s.customGcodeName,
@@ -44,6 +59,7 @@ export const FinishPage = memo(function FinishPage() {
       estimatedDurationSec: s.estimatedDurationSec,
       estimatedFilamentMm: s.estimatedFilamentMm,
       estimatedFilamentGrams: s.estimatedFilamentGrams,
+      totalLayers: s.totalLayers,
       activeFaults: s.activeFaults,
       bedMeshReady: s.bedMeshReady,
       maxMeltSeverityRecorded: s.maxMeltSeverityRecorded,
@@ -51,6 +67,16 @@ export const FinishPage = memo(function FinishPage() {
       viewportActions: s.viewportActions,
     })),
   );
+
+  useEffect(() => {
+    setPostProcessBusy('none');
+  }, [
+    sliceSlice.printerProcess,
+    sliceSlice.slsPowderCleared,
+    sliceSlice.slaIpaWashed,
+    sliceSlice.slaUvCured,
+    sliceSlice.postPrintStage,
+  ]);
 
   const [winW, setWinW] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280,
@@ -62,11 +88,10 @@ export const FinishPage = memo(function FinishPage() {
   }, []);
 
   const floatSize =
-    winW < 640 ? { w: Math.min(344, Math.max(280, winW - 20)), h: 420 } : { w: 368, h: 470 };
+    winW < 640 ? { w: Math.min(344, Math.max(280, winW - 20)), h: 480 } : { w: 382, h: 520 };
 
   const getDefaultFloatPos = useCallback(() => {
     if (typeof window === 'undefined') return { x: 16, y: 68 };
-    // Avoid overlapping PiP in bottom-right: float top-left below CommandBar
     return { x: 16, y: getSafeMinTopPx(68) };
   }, []);
 
@@ -82,8 +107,12 @@ export const FinishPage = memo(function FinishPage() {
 
   const fullState = useLabStore.getState();
   const analytics = computeRealLifeAnalytics(fullState);
-  const hasSupports =
-    sliceSlice.hasPrintableSupports && sliceSlice.postPrintStage !== 'cleaned';
+  const hasSupports = Boolean(
+    (sliceSlice.slicer.supportsEnabled || sliceSlice.isCustomGcode) &&
+      sliceSlice.hasPrintableSupports &&
+      sliceSlice.postPrintStage !== 'cleaned' &&
+      sliceSlice.postPrintStage !== 'cleaning',
+  );
 
   const triggerDownload = (filename: string, content: string, mime: string) => {
     const blob = new Blob([content], { type: mime });
@@ -95,16 +124,14 @@ export const FinishPage = memo(function FinishPage() {
     URL.revokeObjectURL(url);
   };
 
-  const safeMeters = Number.isFinite(sliceSlice.estimatedFilamentMm)
-    ? (sliceSlice.estimatedFilamentMm / 1000).toFixed(2)
-    : '0.00';
-  const safeGrams = Number.isFinite(sliceSlice.estimatedFilamentGrams)
-    ? sliceSlice.estimatedFilamentGrams.toFixed(1)
-    : '0.0';
+  const triggerPostAnim = (mode: 'sls_dust' | 'sla_wash' | 'sla_cure') => {
+    setPostProcessBusy(mode);
+    sliceSlice.viewportActions?.triggerFinishPostProcess(mode);
+  };
 
   const cardInner = (
     <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl backdrop-blur-xl">
-      {/* Header with Drag Handle (when Floating), Float/Dock Toggle, and Cut (x) Button */}
+      {/* Header with Drag Handle (when Floating), Float/Dock Toggle, and Cut (×) Button */}
       <div
         data-testid={endAnalysisFloating ? 'finish-drag-handle' : undefined}
         onPointerDown={endAnalysisFloating ? drag.onHandlePointerDown : undefined}
@@ -123,11 +150,17 @@ export const FinishPage = memo(function FinishPage() {
               <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
             )}
             <Sparkles className="h-3.5 w-3.5 shrink-0" />
-            <span>End Result Analysis</span>
+            <span>End Result Analysis · {sliceSlice.printerProcess.toUpperCase()}</span>
           </div>
           <h2 className="mt-0.5 truncate text-sm font-bold text-[var(--text-primary)]">
             {sliceSlice.model?.name ?? sliceSlice.customGcodeName ?? 'Completed Print'}
           </h2>
+          <div
+            data-testid="finish-postprocess-status"
+            className="truncate text-[10px] text-[var(--text-secondary)]"
+          >
+            {analytics.materialLabel} · {analytics.postProcessingStatus}
+          </div>
         </div>
 
         <div
@@ -169,8 +202,8 @@ export const FinishPage = memo(function FinishPage() {
 
       {/* Body */}
       <div className="min-h-0 flex-1 overflow-y-auto p-3.5">
-        {/* Key Real-Life Metrics Grid */}
-        <div className="grid grid-cols-3 gap-2">
+        {/* Calibrated Engineering Metrics Grid */}
+        <div className="grid grid-cols-2 gap-2">
           <div
             data-testid="finish-quality-card"
             className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-2.5"
@@ -193,13 +226,32 @@ export const FinishPage = memo(function FinishPage() {
           >
             <div className="flex items-center gap-1 text-[10px] font-medium text-[var(--text-secondary)]">
               <ShieldCheck className="h-3 w-3" />
-              Strength
+              Structural Strength
             </div>
-            <div className="mt-1 text-xs font-bold text-[var(--text-primary)]">
-              {analytics.strengthLabel}
+            <div className="mt-1 flex items-baseline gap-1.5 font-mono text-xs font-bold text-[var(--text-primary)] tabular-nums">
+              <span>{analytics.structuralStrengthMpa.toFixed(1)} MPa</span>
+              <span className="text-[10px] font-medium text-[var(--text-secondary)]">
+                ({analytics.strengthLabel})
+              </span>
             </div>
             <div className="font-mono text-[10px] text-[var(--text-secondary)] tabular-nums">
-              {analytics.strengthScore}/100
+              Score {analytics.strengthScore}/100
+            </div>
+          </div>
+
+          <div
+            data-testid="finish-surface-card"
+            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-2.5"
+          >
+            <div className="flex items-center gap-1 text-[10px] font-medium text-[var(--text-secondary)]">
+              <Gauge className="h-3 w-3" />
+              Surface Finish
+            </div>
+            <div className="mt-1 font-mono text-xs font-bold text-[var(--text-primary)] tabular-nums">
+              Ra {analytics.surfaceRoughnessRaUm.toFixed(1)} µm
+            </div>
+            <div className="text-[10px] text-[var(--text-secondary)]">
+              {analytics.surfaceGrade}
             </div>
           </div>
 
@@ -209,13 +261,16 @@ export const FinishPage = memo(function FinishPage() {
           >
             <div className="flex items-center gap-1 text-[10px] font-medium text-[var(--text-secondary)]">
               <Clock className="h-3 w-3" />
-              Print Time
+              Real-Life Time &amp; Material
             </div>
             <div className="mt-1 font-mono text-xs font-bold text-[var(--text-primary)] tabular-nums">
               {formatRealTime(analytics.realPrintTimeSec)}
             </div>
-            <div className="font-mono text-[10px] text-[var(--text-secondary)] tabular-nums">
-              {safeMeters}m · {safeGrams}g
+            <div
+              data-testid="finish-material-used"
+              className="truncate font-mono text-[10px] text-[var(--text-secondary)] tabular-nums"
+            >
+              {analytics.materialUsedPrimary}
             </div>
           </div>
         </div>
@@ -224,7 +279,7 @@ export const FinishPage = memo(function FinishPage() {
         <div className="mt-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-3">
           <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
             <Layers className="h-3 w-3" />
-            Calibration &amp; Cooling Summary
+            Engineering Diagnostic Summary
           </div>
           <ul className="mt-1.5 space-y-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
             {analytics.insights.map((line, i) => (
@@ -233,8 +288,63 @@ export const FinishPage = memo(function FinishPage() {
           </ul>
         </div>
 
-        {/* Actions */}
+        {/* Process-Specific Post-Processing Actions */}
         <div className="mt-3.5 flex flex-col gap-2">
+          {sliceSlice.printerProcess === 'sls' && (
+            <button
+              type="button"
+              data-testid="finish-clear-powder-btn"
+              disabled={sliceSlice.slsPowderCleared || postProcessBusy === 'sls_dust'}
+              onClick={() => triggerPostAnim('sls_dust')}
+              className="touch-target flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] text-xs font-semibold text-[var(--accent-fg)] transition hover:opacity-90 disabled:opacity-50"
+            >
+              <Wind className="h-3.5 w-3.5" />
+              {postProcessBusy === 'sls_dust'
+                ? 'Clearing Powder Bed...'
+                : sliceSlice.slsPowderCleared
+                  ? 'Powder / Dust Cleared ✓'
+                  : 'Clear Powder / Dust'}
+            </button>
+          )}
+
+          {sliceSlice.printerProcess === 'sla' && (
+            <>
+              <button
+                type="button"
+                data-testid="finish-ipa-wash-btn"
+                disabled={sliceSlice.slaIpaWashed || postProcessBusy === 'sla_wash'}
+                onClick={() => triggerPostAnim('sla_wash')}
+                className="touch-target flex h-9.5 w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] text-xs font-semibold text-[var(--accent-fg)] transition hover:opacity-90 disabled:opacity-50"
+              >
+                <Droplets className="h-3.5 w-3.5" />
+                {postProcessBusy === 'sla_wash'
+                  ? 'Rinsing in IPA Wash Tank...'
+                  : sliceSlice.slaIpaWashed
+                    ? '1. IPA Wash Complete ✓'
+                    : '1. Dip in IPA Wash Tank'}
+              </button>
+
+              <button
+                type="button"
+                data-testid="finish-uv-cure-btn"
+                disabled={
+                  !sliceSlice.slaIpaWashed ||
+                  sliceSlice.slaUvCured ||
+                  postProcessBusy === 'sla_cure'
+                }
+                onClick={() => triggerPostAnim('sla_cure')}
+                className="touch-target flex h-9.5 w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-600 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-45"
+              >
+                <Sun className="h-3.5 w-3.5" />
+                {postProcessBusy === 'sla_cure'
+                  ? 'Curing under 405nm UV...'
+                  : sliceSlice.slaUvCured
+                    ? '2. UV Post-Cured ✓'
+                    : '2. Cure in UV Chamber'}
+              </button>
+            </>
+          )}
+
           {hasSupports && (
             <button
               type="button"
@@ -243,9 +353,10 @@ export const FinishPage = memo(function FinishPage() {
               onClick={() => sliceSlice.viewportActions?.cleanupSupports()}
               className="touch-target flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] text-xs font-semibold text-[var(--accent-fg)] transition hover:opacity-90 disabled:opacity-50"
             >
+              <Sparkles className="h-3.5 w-3.5" />
               {sliceSlice.postPrintStage === 'cleaning'
-                ? 'Detaching Supports...'
-                : 'Clean Up Supports'}
+                ? 'Shattering Supports...'
+                : 'Remove Supports'}
             </button>
           )}
 
@@ -259,7 +370,7 @@ export const FinishPage = memo(function FinishPage() {
             className="touch-target flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-recessed)]"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            Remove Part &amp; Print New
+            Print New Structure
           </button>
 
           <div className="grid grid-cols-2 gap-1.5">

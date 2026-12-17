@@ -110,15 +110,61 @@ export class SupportTreeMesh {
       if (this.segmentCount >= MAX_BRANCH_SEGMENTS) break;
       const base = i * 8;
       // Convert printer Z-up (x,y,z) -> Three.js Y-up
-      const x0 = packed[base]! - halfX;
-      const y0 = packed[base + 2]!;
-      const z0 = halfY - packed[base + 1]!;
-      const r0 = Math.max(0.25, packed[base + 3]!);
+      let x0 = packed[base]! - halfX;
+      let y0 = packed[base + 2]!;
+      let z0 = halfY - packed[base + 1]!;
+      let r0 = Math.max(0.25, packed[base + 3]!);
 
-      const x1 = packed[base + 4]! - halfX;
-      const y1 = packed[base + 6]!;
-      const z1 = halfY - packed[base + 5]!;
-      const r1 = Math.max(0.25, packed[base + 7]!);
+      let x1 = packed[base + 4]! - halfX;
+      let y1 = packed[base + 6]!;
+      let z1 = halfY - packed[base + 5]!;
+      let r1 = Math.max(0.25, packed[base + 7]!);
+
+      if (
+        !Number.isFinite(x0) ||
+        !Number.isFinite(y0) ||
+        !Number.isFinite(z0) ||
+        !Number.isFinite(r0) ||
+        !Number.isFinite(x1) ||
+        !Number.isFinite(y1) ||
+        !Number.isFinite(z1) ||
+        !Number.isFinite(r1)
+      ) {
+        continue;
+      }
+
+      // Canonicalize bottom-to-top (y0 <= y1) so face winding is ALWAYS outward (never inverted)
+      if (y0 > y1) {
+        [x0, x1] = [x1, x0];
+        [y0, y1] = [y1, y0];
+        [z0, z1] = [z1, z0];
+        [r0, r1] = [r1, r0];
+      }
+
+      const dx = x1 - x0;
+      const dy = y1 - y0;
+      const dz = z1 - z0;
+      const len = Math.hypot(dx, dy, dz);
+      if (len < 1e-3) continue;
+
+      // Orthonormal frame (u, v) perpendicular to branch axis t for tilt-accurate cylindrical rings
+      const tx = dx / len;
+      const ty = dy / len;
+      const tz = dz / len;
+      const refX = Math.abs(tx) < 0.85 ? 1 : 0;
+      const refZ = Math.abs(tx) < 0.85 ? 0 : 1;
+      // u = normalize(ref x t)
+      let ux = -refZ * ty;
+      let uy = refZ * tx - refX * tz;
+      let uz = refX * ty;
+      const uLen = Math.hypot(ux, uy, uz) || 1;
+      ux /= uLen;
+      uy /= uLen;
+      uz /= uLen;
+      // v = t x u
+      const vx = ty * uz - tz * uy;
+      const vy = tz * ux - tx * uz;
+      const vz = tx * uy - ty * ux;
 
       const segIdx = this.segmentCount;
       const vBase = segIdx * vertsPerSeg;
@@ -128,24 +174,28 @@ export class SupportTreeMesh {
         const ct = Math.cos(theta);
         const st = Math.sin(theta);
 
+        const nx = ux * ct + vx * st;
+        const ny = uy * ct + vy * st;
+        const nz = uz * ct + vz * st;
+
         const v0 = vBase + s;
         const v1 = vBase + RADIAL_SIDES + s;
 
-        this.positions[v0 * 3] = x0 + ct * r0;
-        this.positions[v0 * 3 + 1] = y0;
-        this.positions[v0 * 3 + 2] = z0 + st * r0;
+        this.positions[v0 * 3] = x0 + nx * r0;
+        this.positions[v0 * 3 + 1] = y0 + ny * r0;
+        this.positions[v0 * 3 + 2] = z0 + nz * r0;
 
-        this.positions[v1 * 3] = x1 + ct * r1;
-        this.positions[v1 * 3 + 1] = y1;
-        this.positions[v1 * 3 + 2] = z1 + st * r1;
+        this.positions[v1 * 3] = x1 + nx * r1;
+        this.positions[v1 * 3 + 1] = y1 + ny * r1;
+        this.positions[v1 * 3 + 2] = z1 + nz * r1;
 
-        this.normals[v0 * 3] = ct;
-        this.normals[v0 * 3 + 1] = 0;
-        this.normals[v0 * 3 + 2] = st;
+        this.normals[v0 * 3] = nx;
+        this.normals[v0 * 3 + 1] = ny;
+        this.normals[v0 * 3 + 2] = nz;
 
-        this.normals[v1 * 3] = ct;
-        this.normals[v1 * 3 + 1] = 0;
-        this.normals[v1 * 3 + 2] = st;
+        this.normals[v1 * 3] = nx;
+        this.normals[v1 * 3 + 1] = ny;
+        this.normals[v1 * 3 + 2] = nz;
       }
 
       const iBase = segIdx * indicesPerSeg;

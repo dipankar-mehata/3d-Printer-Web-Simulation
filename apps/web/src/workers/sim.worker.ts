@@ -1,6 +1,7 @@
 import {
   BEAD_FLOAT_STRIDE,
   createSabViews,
+  encodeProcessType,
   HeaderSlot,
   packBeadSegment,
   SAB_BED_MESH_SLOTS,
@@ -44,6 +45,9 @@ function writeTelemetryToArrays(
   setInt(HeaderSlot.CURRENT_SEGMENT, engine.currentSegmentIdx);
   setInt(HeaderSlot.TOTAL_SEGMENTS, engine.totalSegments);
   setInt(HeaderSlot.SCRUB_EPOCH, engine.scrubEpoch);
+  setInt(HeaderSlot.PROCESS_TYPE, encodeProcessType(engine.processType));
+  setInt(HeaderSlot.PROCESS_STAGE, engine.processStage);
+  setInt(HeaderSlot.PROCESS_ACTIVE_FLAG, engine.processActiveFlag);
 
   telemetry[TelemetrySlot.NOZZLE_X] = engine.nozzleX;
   telemetry[TelemetrySlot.NOZZLE_Y] = engine.nozzleY;
@@ -80,6 +84,12 @@ function writeTelemetryToArrays(
   telemetry[TelemetrySlot.ACTIVE_BEAD_FEATURE] = ab.featureType;
   telemetry[TelemetrySlot.ACTIVE_BEAD_LAYER] = ab.layerIdx;
   telemetry[TelemetrySlot.LAST_DELTA_E] = engine.lastDeltaE;
+  telemetry[TelemetrySlot.RECOATER_X_MM] = engine.recoaterXMm;
+  telemetry[TelemetrySlot.RECOATER_ANGLE] = engine.recoaterAngle;
+  telemetry[TelemetrySlot.UV_EXPOSURE_REM_S] = engine.uvExposureRemS;
+  telemetry[TelemetrySlot.PROCESS_Z_MM] = engine.processZMm;
+  telemetry[TelemetrySlot.CHAMBER_TEMP_C] = engine.nozzleTempActual;
+  telemetry[TelemetrySlot.ACTIVE_MASK_LAYER] = engine.activeMaskLayer;
 
   bedMesh.set(engine.bedMeshOffsets);
   setInt(HeaderSlot.SEQUENCE, sequenceCounter);
@@ -205,6 +215,9 @@ self.onmessage = (event: MessageEvent<SimRequest>) => {
         self.postMessage({ type: 'SIM_DIAGNOSTIC', event: ev } satisfies SimResponse);
       }
       publishFrame(res.newBeads);
+    } else if (msg.type === 'SIM_SET_PROCESS') {
+      engine.setProcessConfig(msg.processType, msg.slsConfig, msg.slaConfig);
+      publishFrame([]);
     } else if (msg.type === 'SIM_RESET') {
       engine.reset();
       if (sabViews) {
