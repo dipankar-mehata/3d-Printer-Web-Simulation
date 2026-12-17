@@ -36,9 +36,11 @@ export class FinishPostProcessStage {
   private readonly bubbleMat: THREE.MeshStandardMaterial;
   private readonly bubbleInstanced: THREE.InstancedMesh;
 
-  // SLA 405nm UV Curing Chamber + Rotating Turntable
+  // SLA 405nm UV Curing Chamber + Rotating Turntable + Top-Down UV Lights
   private readonly uvChamberGroup = new THREE.Group();
   private readonly uvBarMat: THREE.MeshBasicMaterial;
+  private readonly uvTopLedMat: THREE.MeshBasicMaterial;
+  private readonly uvTopBeamMat: THREE.MeshBasicMaterial;
   private readonly uvChamberShellMat: THREE.MeshStandardMaterial;
 
   private animMode: FinishAnimMode = 'none';
@@ -170,6 +172,19 @@ export class FinishPostProcessStage {
       transparent: true,
       opacity: 0.9,
     });
+    this.uvTopLedMat = new THREE.MeshBasicMaterial({
+      color: 0xc4b5fd,
+      transparent: true,
+      opacity: 0.95,
+    });
+    this.uvTopBeamMat = new THREE.MeshBasicMaterial({
+      color: 0x8b5cf6,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
     const cylinderDome = new THREE.Mesh(
       new THREE.CylinderGeometry(86, 86, 108, 32, 1, true),
       this.uvChamberShellMat,
@@ -177,13 +192,52 @@ export class FinishPostProcessStage {
     cylinderDome.position.set(0, 54, 0);
     const topCap = new THREE.Mesh(new THREE.CylinderGeometry(88, 88, 5, 32), this.plinthRingMat);
     topCap.position.set(0, 109, 0);
-    this.uvChamberGroup.add(cylinderDome, topCap);
+    const topLedPcb = new THREE.Mesh(new THREE.CylinderGeometry(74, 74, 2.5, 32), this.plinthRingMat);
+    topLedPcb.position.set(0, 105.5, 0);
+    this.uvChamberGroup.add(cylinderDome, topCap, topLedPcb);
 
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
       const bar = new THREE.Mesh(new THREE.BoxGeometry(3.5, 92, 3.5), this.uvBarMat);
       bar.position.set(Math.cos(a) * 80, 52, Math.sin(a) * 80);
       this.uvChamberGroup.add(bar);
+    }
+
+    // Top-down 405nm UV LED array lenses projecting downward onto the object
+    const topLedGeo = new THREE.CylinderGeometry(5.5, 4.5, 3.5, 14);
+    const centerLed = new THREE.Mesh(topLedGeo, this.uvTopLedMat);
+    centerLed.position.set(0, 103.5, 0);
+    this.uvChamberGroup.add(centerLed);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const innerLed = new THREE.Mesh(topLedGeo, this.uvTopLedMat);
+      innerLed.position.set(Math.cos(a) * 26, 103.5, Math.sin(a) * 26);
+      this.uvChamberGroup.add(innerLed);
+    }
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      const outerLed = new THREE.Mesh(topLedGeo, this.uvTopLedMat);
+      outerLed.position.set(Math.cos(a) * 52, 103.5, Math.sin(a) * 52);
+      this.uvChamberGroup.add(outerLed);
+    }
+
+    // Downward-projecting collimated UV light cone + vertical ray beams shining on the part
+    const topUvCone = new THREE.Mesh(
+      new THREE.CylinderGeometry(38, 76, 102, 24, 1, true),
+      this.uvTopBeamMat,
+    );
+    topUvCone.position.set(0, 52, 0);
+    this.uvChamberGroup.add(topUvCone);
+
+    const topRayGeo = new THREE.CylinderGeometry(3.2, 7.5, 102, 10);
+    const centerRay = new THREE.Mesh(topRayGeo, this.uvTopBeamMat);
+    centerRay.position.set(0, 52, 0);
+    this.uvChamberGroup.add(centerRay);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const ray = new THREE.Mesh(topRayGeo, this.uvTopBeamMat);
+      ray.position.set(Math.cos(a) * 28, 52, Math.sin(a) * 28);
+      this.uvChamberGroup.add(ray);
     }
     this.uvChamberGroup.visible = false;
     this.group.add(this.uvChamberGroup);
@@ -269,6 +323,8 @@ export class FinishPostProcessStage {
     } else if (mode === 'sla_cure') {
       this.uvChamberGroup.visible = true;
       this.uvBarMat.opacity = 0.92;
+      this.uvTopLedMat.opacity = 0.96;
+      this.uvTopBeamMat.opacity = 0.24;
     }
   }
 
@@ -322,10 +378,13 @@ export class FinishPostProcessStage {
       this.bubbleInstanced.instanceMatrix.needsUpdate = true;
       this.bubbleMat.opacity = Math.max(0, 0.8 * Math.sin(t * Math.PI));
     } else if (this.animMode === 'sla_cure') {
-      // Rotate part steadily inside 405nm UV chamber while glowing bars cure resin
+      // Rotate part steadily inside 405nm UV chamber while side bars & top-down UV lights cure resin
       clippingGroup.position.set(0, 0, 0);
       clippingGroup.rotation.set(0, t * Math.PI * 4, 0);
-      this.uvBarMat.opacity = 0.65 + 0.35 * Math.sin(this.animElapsedSec * 14);
+      const pulse = 0.5 + 0.5 * Math.sin(this.animElapsedSec * 14);
+      this.uvBarMat.opacity = 0.65 + 0.35 * pulse;
+      this.uvTopLedMat.opacity = 0.6 + 0.4 * pulse;
+      this.uvTopBeamMat.opacity = 0.14 + 0.2 * pulse;
     }
 
     if (t >= 1) {
@@ -369,5 +428,7 @@ export class FinishPostProcessStage {
     this.bubbleMat.dispose();
     this.uvChamberShellMat.dispose();
     this.uvBarMat.dispose();
+    this.uvTopLedMat.dispose();
+    this.uvTopBeamMat.dispose();
   }
 }

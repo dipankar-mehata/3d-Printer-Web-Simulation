@@ -18,7 +18,22 @@ const GALVO_META: PrinterPartMetadata = {
   printImpact: 'Maintains high scan speed repeatability',
 };
 
-describe('PartHoverTracker (4-second hover inspector)', () => {
+describe('PartHoverTracker (click-to-inspect & threshold tracker)', () => {
+  it('selects and switches parts immediately on click/tap', () => {
+    const tracker = new PartHoverTracker(4000);
+    const hit1 = tracker.select(NOZZLE_META, null, 200, 150);
+    expect(hit1.changed).toBe(true);
+    expect(hit1.active?.meta.id).toBe('fdm-brass-nozzle');
+
+    const hit2 = tracker.select(GALVO_META, null, 240, 160);
+    expect(hit2.changed).toBe(true);
+    expect(hit2.active?.meta.id).toBe('sls-galvo-mirror');
+
+    const miss = tracker.select(null, null, 0, 0);
+    expect(miss.changed).toBe(true);
+    expect(miss.active).toBeNull();
+  });
+
   it('opens strictly after continuous >4000ms hover on the exact same part', () => {
     const tracker = new PartHoverTracker(4000);
     expect(tracker.update(1000, NOZZLE_META, null, 200, 150).active).toBeNull();

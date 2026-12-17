@@ -11,25 +11,25 @@ A production-grade, **100% client-side, local-first 3D Printing Virtual Lab** su
 ### 1. Multi-Process 3D Printer Digital Twins
 - **FDM (Filament — PLA, PETG, ABS):**
   - Articulated X-bed (`BedCarriage_X`), Y/Z printhead (`ZCarriageBridge` + `PrintHeadCarriage_Y`), rotating dual Z-leadscrews, flexing PTFE tube, rotating filament spool, and heated brass nozzle.
-  - Real-time 4-corner elongating leveling screws, compression springs, and knurled thumbwheels with exact bed tilt plane & Z-offset physics.
+  - Real-time 4-corner elongating leveling screws, helical compression springs, and knurled thumbwheels with exact bed tilt plane & Z-offset physics.
   - Continuous `G28` homing trajectory, `G29` auto bed leveling mesh, under-melt temperature guard, and lumped-capacitance thermal ODEs (natural + forced fan convection).
 - **SLS (Selective Laser Sintering — PA12, AlSi10Mg, Ti6Al4V):**
   - Powder-bed chamber, recessed build piston, feed hopper, overflow bin, X-Y galvo laser scanning mirror, and motorized recoater roller with sweep-synchronized powder dust particles.
-- **SLA (UV Resin — Standard, Tough ABS-Like, High-Temp):**
-  - Transparent lower optical chassis exposing the pulsing 405 nm UV LED matrix, collimated optical cone, monochrome masking LCD, and rotating Z-axis stepper drive coupler.
-  - Inverted Z-axis build plate, resin vat with FEP film, and peel/lift layer curing cycle.
+- **SLA (405 nm UV Resin — Standard, Tough ABS-Like, High-Temp):**
+  - Transparent lower optical chassis exposing the pulsing **405 nm UV LED matrix**, upward collimated UV optical rays, **flashing Monochrome Masking LCD** slice silhouettes, and rotating Z-axis stepper drive coupler.
+  - Inverted Z-axis build plate, resin vat with FEP film, and plunge/expose/peel layer curing cycle.
 
-### 2. Dual-Viewport Workspace & Responsive UX
+### 2. Dual-Viewport Workspace & Interactive Part Inspector
 - **Viewport A — 3D Model & Slicer Studio:**
   - **Create Model:** Built-in parametric 3D creator (Cube, Cylinder, Cone, Sphere, Arch/Bridge, Hollow Bracket) with live dimensions, rotation, scale, and bed drop (`minZ = 0`).
   - **Import Model:** Drag-and-drop `.stl` (ASCII & Binary), `.obj`, `.3mf` (`fflate`), `.glb`/`.gltf`, and `.gcode` with automatic centering, unit normalization, and `manifold-3d` repair.
-  - **Real-Time Rust/WASM Slicer:** $O(N+K)$ sweep-line slicing, `Grid` / `Honeycomb` / `Gyroid` infill with live Density (`0–100%`) & Angle (`0°–180°`), and organic Tree / Standard supports.
+  - **Real-Time Rust/WASM Slicer:** $O(N+K)$ sweep-line slicing, `Grid` / `Honeycomb` / `Gyroid` infill with live Density (`0–100%`) & Angle (`0°–180°`), and grounded organic Tree / Standard supports.
 - **Viewport B — 3D Printer Simulation:**
   - Deterministic layer-by-layer deposition (`ExtrusionPool` + `SupportExtrusionPool`) with non-skipping, non-overwriting layer scrubbing.
-  - **4-Second Hover Part Inspector:** Hover continuously over any printer sub-assembly for `> 4 seconds` to highlight the component and view its role and print impact.
+  - **Click-to-Inspect Hardware Parts:** Click or tap any part on the FDM, SLS, or SLA printer to highlight only that sub-assembly cleanly and view its **Uses** and **Print Impact** in a frosted-glass dialog.
   - **Maximize / Minimize & Draggable PiP:** Maximize either viewport with a live, freely draggable Picture-in-Picture preview of the other.
 - **Post-Print Finish Page & End Result Analysis:**
-  - Process-specific post-processing (FDM support removal with guarded shatter effect, SLS powder clearing, SLA IPA wash & UV cure).
+  - Process-specific post-processing: FDM support removal with guarded glass-shatter effect, SLS powder clearing, and SLA **IPA Wash Tank** + **Top-Down 405 nm UV Curing Chamber** projecting downward UV beams onto the rotating part.
   - Docked or freely floating End Result Analysis card with `×` Cut button and automatic dismissal on view changes.
 - **Light & Dark Monochromatic Themes:** CSS-variable-driven theming synced across UI, `uPlot` telemetry charts, and both Three.js viewports.
 - **All-Device Responsive:** Tuned for Desktop, Tablet, iOS, and Android (`100dvh`, safe-area insets, touch orbit/pinch-pan).

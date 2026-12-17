@@ -77,6 +77,27 @@ export class PartHoverTracker {
     return { changed: false, active: this.activeInspection };
   }
 
+  public select(
+    hitMeta: PrinterPartMetadata | null,
+    hitObject: THREE.Object3D | null,
+    clientX: number,
+    clientY: number,
+  ): { changed: boolean; active: ActivePartInspection | null } {
+    if (!hitMeta) {
+      return this.reset();
+    }
+    this.dismissedPartId = null;
+    this.candidateMeta = hitMeta;
+    this.candidateObject = hitObject;
+    this.activeInspection = {
+      meta: hitMeta,
+      object: hitObject,
+      clientX,
+      clientY,
+    };
+    return { changed: true, active: this.activeInspection };
+  }
+
   public dismiss(): { changed: boolean; active: null } {
     const wasActive = this.activeInspection !== null;
     this.dismissedPartId = this.activeInspection?.meta.id ?? this.candidateMeta?.id ?? null;

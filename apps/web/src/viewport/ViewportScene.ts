@@ -131,7 +131,11 @@ export class ViewportScene {
   private fillSoftbox: THREE.DirectionalLight;
   private rimSoftbox: THREE.DirectionalLight;
   private studioShadowFloor: THREE.Mesh;
-  private highlightedMaterials = new Map<THREE.MeshStandardMaterial, { hex: number; intensity: number }>();
+  private highlightedMeshes: Array<{
+    mesh: THREE.Mesh;
+    origMaterial: THREE.Material | THREE.Material[];
+    clonedMaterials: THREE.Material[];
+  }> = [];
   private backdropTexture: THREE.CanvasTexture | null = null;
   private cooldownSlideProgress = 0;
   private postPrintAnimState: PostPrintStage | 'removing' = 'none';
@@ -193,6 +197,7 @@ export class ViewportScene {
   private readonly hoverBoundsBox = new THREE.Box3();
   private hoverClientPos: { x: number; y: number } | null = null;
   private lastHoverRaycastMs = 0;
+  private pointerDownClientPos: { x: number; y: number } | null = null;
   private isPointerDragging = false;
 
   private resizeObserver: ResizeObserver;
@@ -318,46 +323,68 @@ export class ViewportScene {
 
   private handleHoverPointerLeave = (): void => {
     this.hoverClientPos = null;
-    this.resetHoverInspector();
+    this.pointerDownClientPos = null;
+    this.container.style.cursor = '';
   };
 
-  private handleHoverPointerDown = (): void => {
+  private handleHoverPointerDown = (e: PointerEvent): void => {
     this.isPointerDragging = true;
-    this.resetHoverInspector();
+    this.pointerDownClientPos = { x: e.clientX, y: e.clientY };
   };
 
-  private handleHoverPointerUp = (): void => {
+  private handleHoverPointerUp = (e: PointerEvent): void => {
     this.isPointerDragging = false;
+    const down = this.pointerDownClientPos;
+    this.pointerDownClientPos = null;
+    if (!down) return;
+    const dist = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+    if (dist <= 5) {
+      this.inspectPartAtClientPos(e.clientX, e.clientY);
+    }
   };
 
   private handleOrbitStart = (): void => {
-    this.resetHoverInspector();
+    this.pointerDownClientPos = null;
   };
 
   private clearHoverHighlight(): void {
-    for (const [mat, prev] of this.highlightedMaterials.entries()) {
-      mat.emissive.setHex(prev.hex);
-      mat.emissiveIntensity = prev.intensity;
+    for (const entry of this.highlightedMeshes) {
+      entry.mesh.material = entry.origMaterial;
+      for (const cloned of entry.clonedMaterials) {
+        cloned.dispose();
+      }
     }
-    this.highlightedMaterials.clear();
+    this.highlightedMeshes = [];
   }
 
-  private applyHoverHighlight(target: THREE.Object3D): void {
+  private applyHoverHighlight(target: THREE.Object3D, partId: string): void {
     this.clearHoverHighlight();
     target.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (!mesh.isMesh) return;
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      for (const m of mats) {
-        const std = m as THREE.MeshStandardMaterial;
-        if (!std || !std.emissive || this.highlightedMaterials.has(std)) continue;
-        this.highlightedMaterials.set(std, {
-          hex: std.emissive.getHex(),
-          intensity: std.emissiveIntensity ?? 0,
-        });
-        std.emissive.setHex(0x60a5fa);
-        std.emissiveIntensity = Math.max(std.emissiveIntensity ?? 0, 0.22);
+      const meta = (mesh.userData?.partInfo ?? mesh.userData?.partMeta) as PrinterPartMetadata | undefined;
+      if (meta && meta.id !== partId) return;
+
+      const origMaterial = mesh.material;
+      const origList = Array.isArray(origMaterial) ? origMaterial : [origMaterial];
+      const clonedList: THREE.Material[] = [];
+
+      for (const m of origList) {
+        const cloned = m.clone();
+        const std = cloned as THREE.MeshStandardMaterial;
+        if (std.emissive) {
+          std.emissive.setHex(0x38bdf8);
+          std.emissiveIntensity = Math.max(std.emissiveIntensity ?? 0, 0.36);
+        }
+        clonedList.push(cloned);
       }
+
+      mesh.material = Array.isArray(origMaterial) ? clonedList : clonedList[0]!;
+      this.highlightedMeshes.push({
+        mesh,
+        origMaterial,
+        clonedMaterials: clonedList,
+      });
     });
   }
 
@@ -410,36 +437,47 @@ export class ViewportScene {
     return null;
   }
 
-  private updatePartHoverRaycast(nowMs: number): void {
-    if (nowMs - this.lastHoverRaycastMs < 100) return;
-    this.lastHoverRaycastMs = nowMs;
+  private isWorldVisible(obj: THREE.Object3D): boolean {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      if (!cur.visible) return false;
+      cur = cur.parent;
+    }
+    return true;
+  }
 
+  private inspectPartAtClientPos(clientX: number, clientY: number): void {
     const rigRoot = this.getActiveRigRoot();
-    if (!rigRoot || !rigRoot.visible || this.isPointerDragging || !this.hoverClientPos || !this.orbit.enabled) {
+    if (!rigRoot || !rigRoot.visible || !this.orbit.enabled) {
       return;
     }
 
     const rect = this.container.getBoundingClientRect();
     if (rect.width < 2 || rect.height < 2) return;
 
-    this.pointerNdc.x = ((this.hoverClientPos.x - rect.left) / rect.width) * 2 - 1;
-    this.pointerNdc.y = -((this.hoverClientPos.y - rect.top) / rect.height) * 2 + 1;
+    this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
 
     const hits = this.raycaster.intersectObject(rigRoot, true);
     let tagged: { meta: PrinterPartMetadata; node: THREE.Object3D } | null = null;
     for (const h of hits) {
-      if (!h.object.visible) continue;
+      if (!this.isWorldVisible(h.object)) continue;
       tagged = this.findTaggedPart(h.object, rigRoot);
       if (tagged) break;
     }
 
-    const res = this.hoverTracker.update(
-      nowMs,
+    const currentActive = this.hoverTracker.getActive();
+    if (tagged && currentActive && currentActive.meta.id === tagged.meta.id) {
+      this.dismissHoverInspector();
+      return;
+    }
+
+    const res = this.hoverTracker.select(
       tagged?.meta ?? null,
       tagged?.node ?? null,
-      this.hoverClientPos.x,
-      this.hoverClientPos.y,
+      clientX,
+      clientY,
     );
     if (this.hoverHighlightBox) {
       if (res.active?.object) {
@@ -451,7 +489,7 @@ export class ViewportScene {
     }
     if (res.changed) {
       if (res.active?.object) {
-        this.applyHoverHighlight(res.active.object);
+        this.applyHoverHighlight(res.active.object, res.active.meta.id);
       } else {
         this.clearHoverHighlight();
       }
@@ -461,6 +499,46 @@ export class ViewportScene {
           : null,
       );
     }
+  }
+
+  private updatePartHoverRaycast(nowMs: number): void {
+    // Keep highlight bounding box synced if the inspected sub-assembly is moving
+    const active = this.hoverTracker.getActive();
+    if (this.hoverHighlightBox) {
+      if (active?.object && this.isWorldVisible(active.object)) {
+        this.hoverBoundsBox.setFromObject(active.object);
+        this.hoverHighlightBox.visible = !this.hoverBoundsBox.isEmpty();
+      } else {
+        this.hoverHighlightBox.visible = false;
+      }
+    }
+
+    if (nowMs - this.lastHoverRaycastMs < 100) return;
+    this.lastHoverRaycastMs = nowMs;
+
+    const rigRoot = this.getActiveRigRoot();
+    if (!rigRoot || !rigRoot.visible || this.isPointerDragging || !this.hoverClientPos || !this.orbit.enabled) {
+      this.container.style.cursor = '';
+      return;
+    }
+
+    const rect = this.container.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return;
+
+    this.pointerNdc.x = ((this.hoverClientPos.x - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((this.hoverClientPos.y - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+
+    const hits = this.raycaster.intersectObject(rigRoot, true);
+    let hasInspectable = false;
+    for (const h of hits) {
+      if (!this.isWorldVisible(h.object)) continue;
+      if (this.findTaggedPart(h.object, rigRoot)) {
+        hasInspectable = true;
+        break;
+      }
+    }
+    this.container.style.cursor = hasInspectable ? 'pointer' : '';
   }
 
   private handleContextLost = (e: Event): void => {
@@ -1679,6 +1757,8 @@ export class ViewportScene {
 
   public dispose(): void {
     this.disposed = true;
+    this.clearHoverHighlight();
+    this.container.style.cursor = '';
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
     }

@@ -132,14 +132,22 @@ function createSlaMaskController(): SlaMaskController {
     if (key === lastKey || !ctx) return;
     lastKey = key;
 
-    // Dark opaque LCD mask background when shuttered
-    ctx.fillStyle = '#07090F';
+    // Dark opaque LCD mask background when shuttered; glowing violet-tinted LCD backlight when UV flashes
+    ctx.fillStyle = uvLit ? '#140E2E' : '#07090F';
     ctx.fillRect(0, 0, size, size);
 
-    // Faint LCD active pixel area frame
-    ctx.strokeStyle = uvLit ? 'rgba(139, 92, 246, 0.55)' : 'rgba(100, 116, 139, 0.25)';
-    ctx.lineWidth = 2;
+    // Subtle LCD sub-pixel grid & active exposure border
+    ctx.strokeStyle = uvLit ? 'rgba(167, 139, 250, 0.78)' : 'rgba(100, 116, 139, 0.32)';
+    ctx.lineWidth = uvLit ? 4 : 2;
     ctx.strokeRect(4, 4, size - 8, size - 8);
+
+    if (uvLit) {
+      const grad = ctx.createRadialGradient(size * 0.5, size * 0.5, 24, size * 0.5, size * 0.5, size * 0.6);
+      grad.addColorStop(0, 'rgba(139, 92, 246, 0.32)');
+      grad.addColorStop(1, 'rgba(139, 92, 246, 0.04)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(6, 6, size - 12, size - 12);
+    }
 
     if (timeline && layerIdx >= 0 && layerIdx < timeline.layerStartSegment.length && uvLit) {
       const start = timeline.layerStartSegment[layerIdx] ?? 0;
@@ -147,8 +155,8 @@ function createSlaMaskController(): SlaMaskController {
       const scale = size / 220;
 
       ctx.strokeStyle = '#DDD6FE';
-      ctx.shadowColor = '#8B5CF6';
-      ctx.shadowBlur = 7;
+      ctx.shadowColor = '#A78BFA';
+      ctx.shadowBlur = 12;
       ctx.lineCap = 'round';
       ctx.beginPath();
       for (let i = start; i <= end; i++) {
@@ -157,14 +165,19 @@ function createSlaMaskController(): SlaMaskController {
         ctx.moveTo(seg.x0 * scale, seg.y0 * scale);
         ctx.lineTo(seg.x1 * scale, seg.y1 * scale);
       }
-      ctx.lineWidth = Math.max(2, 0.55 * scale);
+      ctx.lineWidth = Math.max(2.6, 0.7 * scale);
       ctx.stroke();
 
       // Core bright 405nm UV center trace
       ctx.shadowBlur = 0;
-      ctx.strokeStyle = '#F5F3FF';
-      ctx.lineWidth = Math.max(1.2, 0.28 * scale);
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = Math.max(1.5, 0.34 * scale);
       ctx.stroke();
+    } else if (uvLit) {
+      // UV screen test / calibration flash ring when no timeline is active
+      ctx.strokeStyle = '#C4B5FD';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(96, 96, size - 192, size - 192);
     }
 
     texture.needsUpdate = true;
@@ -253,9 +266,11 @@ export function buildSlaPrinterRig(): SlaRigNodes {
     const panel = new THREE.Mesh(geo, clearLowerHousingMat);
     panel.position.set(x, y, z);
     panel.renderOrder = 4;
+    panel.raycast = () => {};
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), chassisEdgeMat);
     edges.position.set(x, y, z);
     edges.renderOrder = 4;
+    edges.raycast = () => {};
     baseChassis.add(panel, edges);
   };
 
@@ -406,6 +421,7 @@ export function buildSlaPrinterRig(): SlaRigNodes {
   maskingScreenMesh.name = 'SlaMaskingScreen';
   maskingScreenMesh.rotation.x = -Math.PI / 2;
   maskingScreenMesh.position.set(0, 0.25, 0);
+  maskingScreenMesh.renderOrder = 2;
   tagPartHierarchy(maskingScreenMesh, {
     id: 'sla-masking-lcd',
     printerType: 'sla',
@@ -524,10 +540,13 @@ export function buildSlaPrinterRig(): SlaRigNodes {
   });
   const hoodLeft = new THREE.Mesh(new THREE.BoxGeometry(3, 294, 294), hoodMat);
   hoodLeft.position.set(-146, 147, 148);
+  hoodLeft.raycast = () => {};
   const hoodRight = new THREE.Mesh(new THREE.BoxGeometry(3, 294, 294), hoodMat);
   hoodRight.position.set(146, 147, 148);
+  hoodRight.raycast = () => {};
   const hoodFront = new THREE.Mesh(new THREE.BoxGeometry(290, 294, 3), hoodMat);
   hoodFront.position.set(0, 147, 294);
+  hoodFront.raycast = () => {};
   const hoodTop = new THREE.Mesh(new THREE.BoxGeometry(294, 3, 296), hoodMat);
   hoodTop.position.set(0, 294, 148);
   uvHoodGroup.add(hoodLeft, hoodRight, hoodFront, hoodTop);
@@ -616,9 +635,9 @@ export function updateSlaRigKinematics(
   nodes.zDriveCoupler.rotation.y = screwRot;
 
   nodes.uvHoodGroup.rotation.x = params.uvHoodClosed ? 0 : -0.68;
-  const pulse = 0.85 + 0.15 * Math.sin(performance.now() * 0.014);
-  nodes.uvLedGlowMat.opacity = params.uvActive ? 0.92 * pulse : 0.14;
-  nodes.uvBeamRaysMat.opacity = params.uvActive ? 0.34 * pulse : 0.0;
+  const flashWave = 0.5 + 0.5 * Math.sin(performance.now() * 0.028);
+  nodes.uvLedGlowMat.opacity = params.uvActive ? 0.42 + 0.58 * flashWave : 0.14;
+  nodes.uvBeamRaysMat.opacity = params.uvActive ? 0.18 + 0.44 * flashWave : 0.0;
 
   nodes.maskController.renderLayerMask(params.timeline, params.maskLayerIdx, params.uvActive);
 

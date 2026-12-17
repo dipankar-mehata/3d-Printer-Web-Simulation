@@ -40,19 +40,19 @@ const STEPS: TutorialStep[] = [
     body: 'Enable grounded organic Tree Supports or Standard pillars with real-time overhang angle detection and density tuning, printed synchronously layer by layer.',
   },
   {
-    title: 'Send to Printer & 7-Second Hover Part Inspector',
+    title: 'Send to Printer & Click-to-Inspect Part Highlighting',
     targetTestId: 'send-gcode-btn',
-    body: 'Click Send to 3D Printer to stream sliced contours into the active machine. Hover over any part of the FDM, SLS, or SLA printer for > 4 seconds to inspect its mechanical role.',
+    body: 'Click Send to 3D Printer to stream sliced contours into the active machine. Click or tap any part on the FDM, SLS, or SLA printer to highlight it cleanly and inspect its mechanical role and print impact.',
   },
   {
     title: 'Process Controls: Screws, Homing, Laser & UV Vat',
     targetTestId: 'printer-machine-tabs',
-    body: 'Run continuous G28 Homing, elongating 4-corner leveling screws & melt-temp safety on FDM; control Laser Power/Recoater on SLS; or adjust 405 nm UV exposure & lift height on SLA.',
+    body: 'Run continuous G28 Homing, elongating 4-corner leveling screws & melt-temp safety on FDM; control Laser Power/Recoater on SLS; or watch the flashing 405 nm UV LEDs & LCD mask screen on SLA.',
   },
   {
-    title: 'Printer-Free Finish Stage, Shatter & Analysis',
+    title: 'Printer-Free Finish Stage, Top-Down UV Cure & Analysis',
     targetTestId: 'toggle-right-drawer',
-    body: 'Upon completion, transition to a clean printer-free Finish Stage: clear SLS dust, run SLA IPA Wash Tank + UV Cure Chamber, glass-shatter supports, and review MPa/Ra Engineering Analysis.',
+    body: 'Upon completion, transition to a clean printer-free Finish Stage: clear SLS dust, run SLA IPA Wash Tank + Top-Down 405 nm UV Cure Chamber, shatter supports when present, and review MPa/Ra Engineering Analysis.',
   },
 ];
 
