@@ -104,24 +104,24 @@ export const OrientationGizmo = memo(function OrientationGizmo({
               ctx.stroke();
             }
 
-            const r = item.positive ? 7.5 : 5.2;
+            const r = item.positive ? 8 : item.axis === '-Y' ? 7 : 6;
             ctx.beginPath();
             ctx.arc(item.sx, item.sy, r, 0, Math.PI * 2);
-            ctx.fillStyle = item.positive ? item.color : 'rgba(100, 116, 139, 0.55)';
+            ctx.fillStyle = item.positive ? item.color : 'rgba(51, 65, 85, 0.82)';
             ctx.fill();
             if (!item.positive) {
-              ctx.lineWidth = 1.2;
+              ctx.lineWidth = 1.4;
               ctx.strokeStyle = item.color;
               ctx.stroke();
             }
 
-            if (item.positive) {
-              ctx.fillStyle = '#ffffff';
-              ctx.font = 'bold 9px system-ui, -apple-system, sans-serif';
-              ctx.textAlign = 'center';
-              ctx.textBaseline = 'middle';
-              ctx.fillText(item.label, item.sx, item.sy + 0.5);
-            }
+            ctx.fillStyle = '#ffffff';
+            ctx.font = item.positive
+              ? 'bold 9px system-ui, -apple-system, sans-serif'
+              : 'bold 7.5px system-ui, -apple-system, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(item.label, item.sx, item.sy + 0.5);
           }
         }
       }

@@ -227,7 +227,7 @@ export class ViewportScene {
     this.orbit.panSpeed = 0.85;
     this.orbit.screenSpacePanning = true;
     this.orbit.target.copy(this.targetCamLook);
-    this.orbit.maxPolarAngle = Math.PI * 0.495;
+    this.orbit.maxPolarAngle = Math.PI * 0.92;
     this.orbit.maxDistance = 850;
     this.orbit.minDistance = 20;
     this.orbit.touches = {
@@ -1567,12 +1567,13 @@ export class ViewportScene {
       '+X': [1, 0.08, 0],
       '-X': [-1, 0.08, 0],
       '+Y': [0, 1, 0.04],
-      '-Y': [0, -0.35, 1],
+      '-Y': [0, -0.95, 0.31],
       '+Z': [0, 0.08, 1],
       '-Z': [0, 0.08, -1],
     };
     const [dx, dy, dz] = dirs[axis];
     const v = new THREE.Vector3(dx, dy, dz).normalize().multiplyScalar(dist);
+    this.camera.up.set(0, 1, 0);
     this.targetCamLook.copy(t);
     this.targetCamPos.copy(t).add(v);
     this.cameraLerpAlpha = 1;
@@ -1582,7 +1583,7 @@ export class ViewportScene {
     const offset = this.camera.position.clone().sub(this.orbit.target);
     const sph = new THREE.Spherical().setFromVector3(offset);
     sph.theta -= dx * 0.012;
-    sph.phi = THREE.MathUtils.clamp(sph.phi - dy * 0.012, 0.08, Math.PI * 0.495);
+    sph.phi = THREE.MathUtils.clamp(sph.phi - dy * 0.012, 0.08, Math.PI * 0.92);
     offset.setFromSpherical(sph);
     this.camera.position.copy(this.orbit.target).add(offset);
     this.cameraLerpAlpha = 0;
