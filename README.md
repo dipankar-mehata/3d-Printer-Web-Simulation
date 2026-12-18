@@ -1,6 +1,6 @@
-# Zero-Cost, Open-Source 3D Printing Virtual Lab
+# Open-Source 3D Printing Virtual Lab
 
-A production-grade, **100% client-side, local-first 3D Printing Virtual Lab** supporting **FDM**, **SLS**, and **SLA** additive manufacturing processes—operating at **$0/month recurring infrastructure cost** at arbitrary user scale.
+A client-side, local 3D Printing Virtual Lab** supporting **FDM**, **SLS**, and **SLA** additive manufacturing at arbitrary user scale.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
