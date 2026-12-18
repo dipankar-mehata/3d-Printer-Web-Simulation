@@ -22,7 +22,7 @@ import {
 import { FILAMENT_FINISH_HEX } from './PrinterRig';
 
 export const BEADS_PER_SLAB = 16384;
-export const MAX_SLABS_PER_POOL = 12; // Keeps total slabs strictly < 15
+export const MAX_SLABS_PER_POOL = 64; // Supports >1M beads for 100% infill without truncating layers
 
 export type BeadCategory = 'walls' | 'infill' | 'supports';
 
@@ -72,6 +72,7 @@ export class ExtrusionPool {
   private uHotPos = uniform(new THREE.Vector3(0, 15, 0));
   private uSimTime = uniform(0.0);
   private uCoolingSheen = uniform(0.0);
+  private uBaseRoughness = uniform(0.46);
   private uWarpFactor = uniform(0.0);
   private uSagFactor = uniform(0.0);
   private uMeltFactor = uniform(0.0);
@@ -204,7 +205,11 @@ export class ExtrusionPool {
       metalness: 0.05,
     });
     this.material.colorNode = finalColor;
-    this.material.roughnessNode = mix(float(0.46), float(0.12), moltenMask.max(this.uMeltFactor.mul(0.65)));
+    this.material.roughnessNode = mix(
+      this.uBaseRoughness,
+      float(0.12),
+      moltenMask.max(this.uMeltFactor.mul(0.65)),
+    );
     this.material.positionNode = positionLocal.add(
       vec3(meltBulgeX, warpCurl.sub(sagDroop).add(meltSlumpY).add(meltWave.mul(0.35)), meltBulgeX.mul(0.5)),
     );
@@ -477,6 +482,30 @@ export class ExtrusionPool {
       this.spaghettiPosAttr.addUpdateRange(spagStart * 6, (this.spaghettiCount - spagStart) * 6);
       this.spaghettiPosAttr.needsUpdate = true;
       this.spaghettiGeometry.setDrawRange(0, this.spaghettiCount * 2);
+    }
+  }
+
+  public setSurfaceProfile(
+    process: 'fdm' | 'sls' | 'sla',
+    opts?: { layerHeightMm?: number; cured?: boolean; finish?: FilamentFinish },
+  ): void {
+    if (process === 'sls') {
+      this.uFilamentBase.value.setHex(0xc8cfd8);
+      this.material.metalness = 0.72;
+      this.uBaseRoughness.value = 0.34;
+    } else if (process === 'sla') {
+      this.uFilamentBase.value.setHex(
+        opts?.cured ? FILAMENT_FINISH_HEX['off-white'] : FILAMENT_FINISH_HEX['cool-gray'],
+      );
+      this.material.metalness = 0.08;
+      this.uBaseRoughness.value = opts?.cured ? 0.16 : 0.28;
+    } else {
+      if (opts?.finish) {
+        this.uFilamentBase.value.setHex(FILAMENT_FINISH_HEX[opts.finish]);
+      }
+      this.material.metalness = 0.05;
+      const lh = opts?.layerHeightMm ?? 0.2;
+      this.uBaseRoughness.value = THREE.MathUtils.clamp(0.32 + lh * 0.72, 0.34, 0.6);
     }
   }
 

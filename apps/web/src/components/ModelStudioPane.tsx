@@ -1,11 +1,10 @@
-import { memo, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import * as THREE from 'three';
 import {
   Box,
   ChevronLeft,
   ChevronRight,
   Download,
-  Eye,
-  Layers,
   Maximize2,
   Minimize2,
   Send,
@@ -31,6 +30,7 @@ import { ModelStudioScene } from '../viewport/ModelStudioScene';
 import { buildCustomObjectsAssemblyStl } from '../viewport/ParametricModelCreator';
 import { forwardFileUpload, forwardModelBuffer, registerStudioScene } from '../viewport/studioBridge';
 import { MultiObjectCreatorPanel } from './MultiObjectCreatorPanel';
+import { OrientationGizmo, type GizmoAxis } from './OrientationGizmo';
 
 function formatEta(seconds: number): string {
   const s = Number.isFinite(seconds) ? Math.max(0, Math.round(seconds)) : 0;
@@ -48,7 +48,6 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
   const assemblyBuildIdRef = useRef(0);
 
   const [controlsOpen, setControlsOpen] = useState(true);
-  const [previewEnabled, setPreviewEnabled] = useState(false);
 
   const model = useLabStore((s) => s.model);
   const printerProcess = useLabStore((s) => s.printerProcess);
@@ -67,7 +66,6 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
   const lifecycleState = useLabStore((s) => s.lifecycleState);
   const playing = useLabStore((s) => s.playing);
   const totalLayers = useLabStore((s) => s.totalLayers);
-  const previewLayer = useLabStore((s) => s.previewLayer);
   const estimatedDurationSec = useLabStore((s) => s.estimatedDurationSec);
   const estimatedFilamentMm = useLabStore((s) => s.estimatedFilamentMm);
   const estimatedFilamentGrams = useLabStore((s) => s.estimatedFilamentGrams);
@@ -89,8 +87,19 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
   const setSlaMaterial = useLabStore((s) => s.setSlaMaterial);
   const setInfillPattern = useLabStore((s) => s.setInfillPattern);
   const setFilamentFinish = useLabStore((s) => s.setFilamentFinish);
-  const setPreviewLayer = useLabStore((s) => s.setPreviewLayer);
   const viewportActions = useLabStore((s) => s.viewportActions);
+
+  const gizmoQuatRef = useRef(new THREE.Quaternion());
+  const getGizmoQuaternion = useCallback(
+    () => (studioRef.current ? studioRef.current.getCameraQuaternion(gizmoQuatRef.current) : null),
+    [],
+  );
+  const handleGizmoSnap = useCallback((axis: GizmoAxis) => {
+    studioRef.current?.snapCameraToAxis(axis);
+  }, []);
+  const handleGizmoOrbit = useCallback((dx: number, dy: number) => {
+    studioRef.current?.orbitByDelta(dx, dy);
+  }, []);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -126,6 +135,15 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
       studioRef.current = null;
     };
   }, []);
+
+  // Auto-hide settings menu in PiP/minimized mode and auto-open when enlarged or restored to split
+  useEffect(() => {
+    if (viewportLayout === 'max-printer') {
+      setControlsOpen(false);
+    } else {
+      setControlsOpen(true);
+    }
+  }, [viewportLayout]);
 
   useEffect(() => {
     studioRef.current?.setTransformMode(transformMode);
@@ -211,15 +229,6 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
     studioRef.current?.setSupportsEnabled(slicer.supportsEnabled);
   }, [slicer.supportsEnabled]);
 
-  useEffect(() => {
-    if (totalLayers > 0 && (previewLayer > totalLayers || previewLayer === 0)) {
-      setPreviewLayer(totalLayers);
-      return;
-    }
-    const clamped = Math.min(Math.max(1, previewLayer), Math.max(1, totalLayers));
-    studioRef.current?.setSlicePreviewMode(previewEnabled, clamped, totalLayers);
-  }, [previewEnabled, previewLayer, totalLayers, setPreviewLayer]);
-
   // Build combined CSG STL whenever Custom Objects change in Create mode (monotonic cancellation guard)
   useEffect(() => {
     if (modelSourceMode !== 'create') return;
@@ -246,16 +255,6 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
   const selectedSampleId =
     SAMPLE_MODELS.find((m) => m.url === model?.sourceUrl || m.name === model?.name)?.id ??
     'custom';
-
-  const revealInteriorSlicePreview = () => {
-    if (previewEnabled) return;
-    setPreviewEnabled(true);
-    const midLayer =
-      totalLayers > 2
-        ? Math.max(1, Math.min(totalLayers - 1, Math.floor(totalLayers * 0.5)))
-        : Math.max(1, totalLayers);
-    setPreviewLayer(midLayer);
-  };
 
   const settingsChangedAfterSend =
     Boolean(gcodeTransmittedAt && sentSliceSignature) &&
@@ -668,7 +667,6 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
                         data-testid={`infill-pattern-${pat}`}
                         onClick={() => {
                           setInfillPattern(pat);
-                          revealInteriorSlicePreview();
                         }}
                         className={`rounded-md border py-1 text-[10px] font-medium capitalize ${
                           slicer.infillPattern === pat
@@ -695,7 +693,6 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
                       value={slicer.infillDensityPercent}
                       onChange={(e) => {
                         setSlicerParam('infillDensityPercent', Number.parseInt(e.target.value, 10));
-                        revealInteriorSlicePreview();
                       }}
                       className="w-full accent-[#111113]"
                     />
@@ -715,7 +712,6 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
                       value={slicer.infillAngleDeg}
                       onChange={(e) => {
                         setSlicerParam('infillAngleDeg', Number.parseInt(e.target.value, 10));
-                        revealInteriorSlicePreview();
                       }}
                       className="w-full accent-[#111113]"
                     />
@@ -828,7 +824,6 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
                 disabled={totalLayers === 0}
                 onClick={() => {
                   viewportActions?.sendGcodeToPrinter();
-                  setPreviewEnabled(true);
                 }}
                 className={`touch-target flex h-9 w-full items-center justify-center gap-1.5 rounded-xl text-[11px] font-semibold shadow-xs transition disabled:opacity-40 ${
                   settingsChangedAfterSend
@@ -857,47 +852,16 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
           </aside>
         )}
 
-        {/* Viewport A 3D Canvas + Live Slice Layer Scrubber */}
+        {/* Viewport A 3D Canvas */}
         <div className="relative min-h-[240px] flex-1">
           <div ref={mountRef} data-testid="model-studio-canvas" className="h-full w-full" />
-
-          {/* Floating Layer Preview Inspector Pill */}
-          <div className="pointer-events-none absolute inset-x-3 bottom-3 z-10 flex justify-center">
-            <div className="pointer-events-auto flex w-full max-w-[440px] items-center gap-2 rounded-xl border border-[#E4E4E7] bg-white/92 px-3 py-1.5 shadow-md backdrop-blur-md">
-              <button
-                type="button"
-                data-testid="preview-slices-toggle"
-                onClick={() => {
-                  const next = !previewEnabled;
-                  setPreviewEnabled(next);
-                  if (next) setPreviewLayer(Math.max(1, Math.floor(totalLayers * 0.6)));
-                }}
-                className={`flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${
-                  previewEnabled
-                    ? 'border-[#111113] bg-[#111113] text-white'
-                    : 'border-[#E4E4E7] bg-[#F3F4F6] text-[#111113]'
-                }`}
-              >
-                {previewEnabled ? <Layers className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-                {previewEnabled ? 'Slices' : 'Inspect Mesh'}
-              </button>
-              <input
-                type="range"
-                data-testid="studio-layer-slider"
-                min={0}
-                max={Math.max(1, totalLayers)}
-                value={Math.min(previewLayer, Math.max(1, totalLayers))}
-                onChange={(e) => {
-                  if (!previewEnabled) setPreviewEnabled(true);
-                  setPreviewLayer(Number.parseInt(e.target.value, 10));
-                }}
-                className="h-1 flex-1 accent-[#111113]"
-              />
-              <span className="shrink-0 font-mono text-[10px] text-[#52525B] tabular-nums">
-                L{Math.min(previewLayer, totalLayers)}/{totalLayers}
-              </span>
-            </div>
-          </div>
+          <OrientationGizmo
+            visible={viewportLayout !== 'max-printer'}
+            testIdPrefix="studio"
+            getCameraQuaternion={getGizmoQuaternion}
+            onSnapAxis={handleGizmoSnap}
+            onOrbitDelta={handleGizmoOrbit}
+          />
         </div>
       </div>
     </section>

@@ -237,15 +237,31 @@ export function compileGcodeToCommandBuffer(gcode: string): CompiledCommandBuffe
       const pe = parseParam(raw, 'E');
       const pf = parseParam(raw, 'F');
 
-      if (pf !== null && pf > 0) curF = pf;
+      const clampCoord = (v: number, min: number, max: number) =>
+        Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : 0;
 
-      const nextX = px === null ? curX : relativePos ? curX + px : px;
-      const nextY = py === null ? curY : relativePos ? curY + py : py;
-      const nextZ = pz === null ? curZ : relativePos ? curZ + pz : pz;
-      const deltaE = pe === null ? 0 : relativeE ? pe : pe - curE;
-      const nextE = pe === null ? curE : relativeE ? curE + pe : pe;
+      if (pf !== null && Number.isFinite(pf) && pf > 0) {
+        curF = Math.max(60, Math.min(18000, pf));
+      }
+
+      const rawNextX = px === null ? curX : relativePos ? curX + px : px;
+      const rawNextY = py === null ? curY : relativePos ? curY + py : py;
+      const rawNextZ = pz === null ? curZ : relativePos ? curZ + pz : pz;
+      const nextX = clampCoord(rawNextX, -20, 260);
+      const nextY = clampCoord(rawNextY, -20, 260);
+      const nextZ = clampCoord(rawNextZ, -10, 270);
+      const rawDeltaE = pe === null ? 0 : relativeE ? pe : pe - curE;
+      const deltaE = Number.isFinite(rawDeltaE) ? Math.max(-50, Math.min(500, rawDeltaE)) : 0;
+      const nextE = pe === null ? curE : relativeE ? curE + deltaE : Number.isFinite(pe) ? pe : curE;
 
       const dist = Math.hypot(nextX - curX, nextY - curY, nextZ - curZ);
+      if (dist <= 1e-5 && Math.abs(deltaE) <= 1e-5) {
+        curX = nextX;
+        curY = nextY;
+        curZ = nextZ;
+        curE = nextE;
+        continue;
+      }
       const speedMmS = Math.max(1, curF / 60);
       const segDist = dist > 0 ? dist : Math.abs(deltaE);
       estimatedDurationSec += segDist / speedMmS;

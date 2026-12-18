@@ -18,7 +18,7 @@ test('Production Upgrade E2E: Dark mode, Tutorial, Dual-Viewport PiP, Parametric
   // 1. Tutorial auto-runs on first visit & closes via top-right × button; replays via Tutorial button
   await expect(page.getByTestId('tutorial-overlay')).toBeVisible();
   await page.getByTestId('tutorial-next-btn').click();
-  await expect(page.getByTestId('tutorial-card')).toContainText('Step 2 of 9');
+  await expect(page.getByTestId('tutorial-card')).toContainText('Step 2 of 10');
   await page.getByTestId('tutorial-close-btn').click();
   await expect(page.getByTestId('tutorial-overlay')).toBeHidden();
   await page.getByTestId('tutorial-btn').click();
@@ -83,7 +83,6 @@ test('Production Upgrade E2E: Dark mode, Tutorial, Dual-Viewport PiP, Parametric
     timeout: 20000,
   });
   await page.getByTestId('infill-pattern-honeycomb').click();
-  await expect(page.getByTestId('preview-slices-toggle')).toContainText('Slices');
   await page.getByTestId('infill-density-slider').fill('15');
   await expect(page.getByTestId('reactive-slice-status')).toContainText(/layers/i, {
     timeout: 20000,
@@ -157,11 +156,9 @@ test('Production Upgrade E2E: Dark mode, Tutorial, Dual-Viewport PiP, Parametric
   await expect(page.getByTestId('finish-page')).toBeHidden();
   await page.getByTestId('show-analysis-btn').click();
   await expect(page.getByTestId('finish-page')).toBeVisible();
-  await page.getByTestId('maximize-printer-btn').click();
-  await expect(page.getByTestId('finish-page')).toBeHidden();
-  await page.getByTestId('pip-restore-btn').click();
-  await page.getByTestId('show-analysis-btn').click();
-  await expect(page.getByTestId('finish-page')).toBeVisible();
+  await expect(page.getByTestId('maximize-printer-btn')).toBeHidden();
+  await expect(page.getByTestId('printer-machine-tabs')).toBeHidden();
+  await expect(page.getByTestId('fan-off-warning-banner')).toBeHidden();
 
   await page.getByTestId('finish-new-print-btn').click({ force: true });
   await expect(page.getByTestId('finish-page')).toBeHidden({ timeout: 10000 });

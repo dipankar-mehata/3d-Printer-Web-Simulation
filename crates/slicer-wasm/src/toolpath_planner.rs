@@ -544,9 +544,14 @@ pub fn plan_layer_toolpaths(
             }
         }
         InfillPattern::Honeycomb => {
-            // Hexagonal lattice: a = max(w / 2, w / (1 - sqrt(1 - rho))), R = 2a / sqrt(3)
+            // Hexagonal lattice with safe spacing floor (>= 1.05 * line_width) at high densities (e.g. 95%)
             let denom = (1.0 - (1.0 - rho).sqrt()).max(1e-4);
-            let apothem = (lw_f / denom).max(lw_f * 0.5);
+            let min_apothem = if params.infill_density_percent >= 99.5 {
+                lw_f * 0.5
+            } else {
+                lw_f * 1.05
+            };
+            let apothem = (lw_f / denom).max(min_apothem);
             let cell_r = apothem * 2.0 / 3.0f64.sqrt();
             let cells = generate_honeycomb_paths(cx, cy, radius, cell_r, base_angle);
             clip_open_lines_to_region(
@@ -561,9 +566,14 @@ pub fn plan_layer_toolpaths(
             );
         }
         InfillPattern::Gyroid => {
-            // Gyroid sinusoidal wave: wavelength lambda = max(2.2w, pi*w / rho), rotated by angle & Z-shifted
+            // Gyroid sinusoidal wave with safe spacing floor (>= 1.05 * line_width) at high densities
             let wavelength = (std::f64::consts::PI * lw_f / rho).max(2.2 * lw_f);
-            let spacing_gyroid = (wavelength * 0.5).max(lw_f);
+            let min_gyroid = if params.infill_density_percent >= 99.5 {
+                lw_f
+            } else {
+                lw_f * 1.05
+            };
+            let spacing_gyroid = (wavelength * 0.5).max(min_gyroid);
             let angle = if params.layer_idx % 2 == 0 {
                 base_angle
             } else {

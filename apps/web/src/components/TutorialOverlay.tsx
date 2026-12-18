@@ -32,7 +32,7 @@ const STEPS: TutorialStep[] = [
   {
     title: 'Infill Patterns (Grid, Honeycomb, Gyroid) & Angle',
     targetTestId: 'infill-pattern-grid',
-    body: 'Pick Grid, Honeycomb, or Gyroid infill, tune Fill Density (0–100%), and rotate Infill Angle (0–180°). Toggle Preview Slices to verify every internal path live before printing.',
+    body: 'Pick Grid, Honeycomb, or Gyroid infill, tune Fill Density (0–100%), and rotate Infill Angle (0–180°) with live real-time slicing.',
   },
   {
     title: 'Real-Time Tree Supports & Overhang Control',
@@ -48,6 +48,11 @@ const STEPS: TutorialStep[] = [
     title: 'Process Controls: Screws, Homing, Laser & UV Vat',
     targetTestId: 'printer-machine-tabs',
     body: 'Run continuous G28 Homing, elongating 4-corner leveling screws & melt-temp safety on FDM; control Laser Power/Recoater on SLS; or watch the flashing 405 nm UV LEDs & LCD mask screen on SLA.',
+  },
+  {
+    title: '3D Controls & Top-Right XYZ Orientation Globe',
+    targetTestId: 'studio-xyz-globe',
+    body: 'Windows/Mac: Left-drag rotate, Right-drag (or Shift+drag) pan, Scroll zoom. Mobile: 1-finger rotate, 2-finger pinch zoom & pan. Click or drag the top-right XYZ globe to snap or orbit views.',
   },
   {
     title: 'Printer-Free Finish Stage, Top-Down UV Cure & Analysis',
@@ -95,31 +100,61 @@ export function TutorialOverlay() {
     ? Math.min(window.innerWidth - 360, Math.max(12, rect.left))
     : Math.max(12, window.innerWidth * 0.5 - 170);
 
+  const pad = 4;
+  const spotLeft = rect ? Math.max(4, rect.left - pad) : 0;
+  const spotTop = rect ? Math.max(4, rect.top - pad) : 0;
+  const spotWidth = rect ? Math.min(window.innerWidth - 8, rect.width + pad * 2) : 0;
+  const spotHeight = rect ? Math.min(window.innerHeight - 8, rect.height + pad * 2) : 0;
+
   return (
     <div
       data-testid="tutorial-overlay"
-      className="fixed inset-0 z-[70] bg-black/45 backdrop-blur-[1px]"
+      className="pointer-events-none fixed inset-0 z-[70]"
     >
+      {/* 4-Panel Surround Mask so the highlighted target element is 100% sharp and NEVER blurred */}
+      {rect ? (
+        <>
+          <div
+            className="pointer-events-auto fixed left-0 right-0 top-0 bg-black/50 backdrop-blur-[2px]"
+            style={{ height: spotTop }}
+          />
+          <div
+            className="pointer-events-auto fixed bottom-0 left-0 right-0 bg-black/50 backdrop-blur-[2px]"
+            style={{ top: spotTop + spotHeight }}
+          />
+          <div
+            className="pointer-events-auto fixed left-0 bg-black/50 backdrop-blur-[2px]"
+            style={{ top: spotTop, height: spotHeight, width: spotLeft }}
+          />
+          <div
+            className="pointer-events-auto fixed right-0 bg-black/50 backdrop-blur-[2px]"
+            style={{ top: spotTop, height: spotHeight, left: spotLeft + spotWidth }}
+          />
+        </>
+      ) : (
+        <div className="pointer-events-auto fixed inset-0 bg-black/50 backdrop-blur-[2px]" />
+      )}
+
       {/* Top-Right Close / Skip Button (Always visible & tappable) */}
       <button
         type="button"
         data-testid="tutorial-close-btn"
         aria-label="Close Tutorial"
         onClick={() => closeTutorial(true)}
-        className="touch-target fixed right-4 top-4 z-[75] flex h-10 w-10 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-lg transition hover:bg-[var(--bg-recessed)]"
+        className="touch-target pointer-events-auto fixed right-4 top-4 z-[75] flex h-10 w-10 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-lg transition hover:bg-[var(--bg-recessed)]"
       >
         <X className="h-5 w-5" />
       </button>
 
-      {/* Spotlight Ring around Target Element */}
+      {/* Crisp Spotlight Ring around Target Element (Zero Blur Inside) */}
       {rect && (
         <div
-          className="pointer-events-none fixed rounded-2xl border-2 border-white shadow-[0_0_0_9999px_rgba(0,0,0,0.42)] transition-all duration-200"
+          className="pointer-events-none fixed z-[71] rounded-2xl border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.25)] transition-all duration-200"
           style={{
-            left: Math.max(4, rect.left - 4),
-            top: Math.max(4, rect.top - 4),
-            width: Math.min(window.innerWidth - 8, rect.width + 8),
-            height: Math.min(window.innerHeight - 8, rect.height + 8),
+            left: spotLeft,
+            top: spotTop,
+            width: spotWidth,
+            height: spotHeight,
           }}
         />
       )}
@@ -128,7 +163,7 @@ export function TutorialOverlay() {
       <div
         data-testid="tutorial-card"
         style={{ top: cardTop, left: cardLeft }}
-        className="fixed z-[72] w-[340px] max-w-[calc(100vw-24px)] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-2xl"
+        className="pointer-events-auto fixed z-[72] w-[340px] max-w-[calc(100vw-24px)] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-2xl"
       >
         <div className="flex items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
           <span>

@@ -221,7 +221,11 @@ export class ViewportScene {
 
     this.orbit = new OrbitControls(this.camera, container);
     this.orbit.enableDamping = true;
-    this.orbit.dampingFactor = 0.08;
+    this.orbit.dampingFactor = 0.085;
+    this.orbit.rotateSpeed = 0.85;
+    this.orbit.zoomSpeed = 0.95;
+    this.orbit.panSpeed = 0.85;
+    this.orbit.screenSpacePanning = true;
     this.orbit.target.copy(this.targetCamLook);
     this.orbit.maxPolarAngle = Math.PI * 0.495;
     this.orbit.maxDistance = 850;
@@ -655,14 +659,18 @@ export class ViewportScene {
   private syncPresentationSuppression(): void {
     const printingOrPaused = this.isPrintingOrPaused;
 
-    // 1. Suppress TransformControls completely during printing/paused
-    const showGizmo = !printingOrPaused && !this.isCustomGcodeMode && Boolean(this.partMesh);
+    // 1. Suppress TransformControls completely during printing/paused or on Finish Stage
+    const showGizmo =
+      !this.finishStageActive &&
+      !printingOrPaused &&
+      !this.isCustomGcodeMode &&
+      Boolean(this.partMesh);
     this.transformControls.getHelper().visible = showGizmo;
     this.transformControls.enabled = showGizmo;
 
-    // 2. Suppress STL mesh completely during printing (unless Ghost Reference toggled ON)
+    // 2. Suppress STL mesh completely during printing (unless Ghost toggled ON) and ALWAYS on Finish Stage
     if (this.partMesh) {
-      if (this.isCustomGcodeMode) {
+      if (this.finishStageActive || this.isCustomGcodeMode) {
         this.partMesh.visible = false;
       } else if (printingOrPaused) {
         this.partMesh.visible = this.ghostReferenceEnabled;
@@ -1359,8 +1367,16 @@ export class ViewportScene {
       this.cameraLerpAlpha = 1;
     }
     if (this.printerProcess === 'sla' && opts?.slaUvCured) {
-      this.extrusionPool.setFilamentFinish('off-white');
+      this.extrusionPool.setSurfaceProfile('sla', { cured: true });
     }
+    this.syncPresentationSuppression();
+  }
+
+  public setSurfaceQuality(
+    process: PrinterProcessType,
+    opts: { layerHeightMm: number; cured?: boolean; finish?: FilamentFinish },
+  ): void {
+    this.extrusionPool.setSurfaceProfile(process, opts);
   }
 
   public startFinishPostProcess(
@@ -1402,12 +1418,12 @@ export class ViewportScene {
     if (process === 'sls') {
       this.slsNodes = buildSlsPrinterRig();
       this.scene.add(this.slsNodes.root);
-      this.extrusionPool.setFilamentFinish('charcoal');
-      this.supportExtrusionPool.setFilamentFinish('cool-gray');
+      this.extrusionPool.setSurfaceProfile('sls');
+      this.supportExtrusionPool.setSurfaceProfile('sls');
     } else if (process === 'sla') {
       this.slaNodes = buildSlaPrinterRig();
       this.scene.add(this.slaNodes.root);
-      this.extrusionPool.setFilamentFinish('cool-gray');
+      this.extrusionPool.setSurfaceProfile('sla', { cured: false });
       this.supportExtrusionPool.setFilamentFinish('off-white');
       this.targetCamLook.set(0, 62, 0);
       this.targetCamPos.set(225, 165, 250);
@@ -1415,9 +1431,12 @@ export class ViewportScene {
     } else {
       this.printerNodes = buildProceduralPrinterRig(true);
       setPrinterFilamentFinish(this.printerNodes, this.activeFilamentFinish);
-      this.extrusionPool.setFilamentFinish(this.activeFilamentFinish);
+      this.extrusionPool.setSurfaceProfile('fdm', { finish: this.activeFilamentFinish });
       this.supportExtrusionPool.setFilamentFinish(this.activeFilamentFinish);
       this.scene.add(this.printerNodes.root);
+    }
+    if (this.bedMeshOverlay) {
+      this.bedMeshOverlay.visible = process === 'fdm';
     }
 
     this.postPrintAnimState = 'none';
@@ -1535,6 +1554,39 @@ export class ViewportScene {
     if (stage === 'completed' || stage === 'none') {
       this.postPrintAnimState = stage;
     }
+  }
+
+  public getCameraQuaternion(out: THREE.Quaternion): THREE.Quaternion {
+    return out.copy(this.camera.quaternion);
+  }
+
+  public snapCameraToAxis(axis: '+X' | '-X' | '+Y' | '-Y' | '+Z' | '-Z'): void {
+    const dist = Math.max(85, this.camera.position.distanceTo(this.orbit.target));
+    const t = this.orbit.target;
+    const dirs: Record<typeof axis, [number, number, number]> = {
+      '+X': [1, 0.08, 0],
+      '-X': [-1, 0.08, 0],
+      '+Y': [0, 1, 0.04],
+      '-Y': [0, -0.35, 1],
+      '+Z': [0, 0.08, 1],
+      '-Z': [0, 0.08, -1],
+    };
+    const [dx, dy, dz] = dirs[axis];
+    const v = new THREE.Vector3(dx, dy, dz).normalize().multiplyScalar(dist);
+    this.targetCamLook.copy(t);
+    this.targetCamPos.copy(t).add(v);
+    this.cameraLerpAlpha = 1;
+  }
+
+  public orbitByDelta(dx: number, dy: number): void {
+    const offset = this.camera.position.clone().sub(this.orbit.target);
+    const sph = new THREE.Spherical().setFromVector3(offset);
+    sph.theta -= dx * 0.012;
+    sph.phi = THREE.MathUtils.clamp(sph.phi - dy * 0.012, 0.08, Math.PI * 0.495);
+    offset.setFromSpherical(sph);
+    this.camera.position.copy(this.orbit.target).add(offset);
+    this.cameraLerpAlpha = 0;
+    this.orbit.update();
   }
 
   public setCameraPreset(preset: CameraPreset): void {

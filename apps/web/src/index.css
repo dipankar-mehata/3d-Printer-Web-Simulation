@@ -23,18 +23,18 @@ html[data-theme="dark"],
 html.dark {
   color-scheme: dark;
   --bg-app: #0d0f13;
-  --bg-surface: rgba(21, 24, 32, 0.9);
+  --bg-surface: rgba(21, 24, 32, 0.94);
   --bg-elevated: #1d212b;
   --bg-viewport: #12151c;
-  --bg-recessed: #1d212b;
-  --border-subtle: #2a303d;
-  --text-primary: #f3f4f6;
-  --text-secondary: #9ca3af;
-  --accent: #f3f4f6;
+  --bg-recessed: #242936;
+  --border-subtle: #384152;
+  --text-primary: #f4f6fa;
+  --text-secondary: #b4bccb;
+  --accent: #f4f6fa;
   --accent-fg: #111317;
-  --danger: #ef4444;
-  --warning: #f59e0b;
-  --success: #22c55e;
+  --danger: #f87171;
+  --warning: #fbbf24;
+  --success: #4ade80;
 }
 
 html,
@@ -108,11 +108,16 @@ html.dark .hover\:text-\[\#111113\]:hover {
 }
 
 html.dark select,
+html.dark option,
 html.dark input[type="text"],
 html.dark input[type="number"] {
   background-color: var(--bg-elevated);
   color: var(--text-primary);
   border-color: var(--border-subtle);
+}
+
+html.dark input[type="range"] {
+  accent-color: var(--accent);
 }
 
 ::-webkit-scrollbar {

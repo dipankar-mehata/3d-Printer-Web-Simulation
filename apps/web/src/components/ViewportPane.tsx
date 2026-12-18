@@ -1,4 +1,5 @@
-import { memo, useEffect, useRef, useState, type DragEvent } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
+import * as THREE from 'three';
 import {
   AlertTriangle,
   Camera,
@@ -43,6 +44,7 @@ import { parseModelArrayBufferAsync } from '../viewport/ModelLoaders';
 import type { PrinterPartMetadata } from '../viewport/PrinterRig';
 import { ViewportScene } from '../viewport/ViewportScene';
 import { PartInspectorTooltip } from './PartInspectorTooltip';
+import { OrientationGizmo, type GizmoAxis } from './OrientationGizmo';
 import {
   getStudioScene,
   registerModelForwarders,
@@ -77,6 +79,12 @@ export const ViewportPane = memo(function ViewportPane() {
   const pendingSendToPrinterRef = useRef(false);
   const activeSliceJobSigRef = useRef('');
   const lastCompletedSliceSigRef = useRef('');
+  const compiledPlanRef = useRef<{
+    signature: string;
+    gcode: string;
+    timeline: ReturnType<typeof buildGcodeTimeline>;
+    hasSupportsOrAdhesion: boolean;
+  } | null>(null);
   const firstBeadClearRef = useRef(false);
   const rawCustomGcodeRef = useRef<string>('');
   const lastDiscreteKeyRef = useRef('');
@@ -151,6 +159,24 @@ export const ViewportPane = memo(function ViewportPane() {
   const setFilamentLoaded = useLabStore((s) => s.setFilamentLoaded);
   const triggerPaperTestSuccess = useLabStore((s) => s.triggerPaperTestSuccess);
   const viewportActions = useLabStore((s) => s.viewportActions);
+
+  const gizmoQuatRef = useRef(new THREE.Quaternion());
+  const getGizmoQuaternion = useCallback(
+    () => (sceneRef.current ? sceneRef.current.getCameraQuaternion(gizmoQuatRef.current) : null),
+    [],
+  );
+  const handleGizmoSnap = useCallback((axis: GizmoAxis) => {
+    sceneRef.current?.snapCameraToAxis(axis);
+  }, []);
+  const handleGizmoOrbit = useCallback((dx: number, dy: number) => {
+    sceneRef.current?.orbitByDelta(dx, dy);
+  }, []);
+
+  useEffect(() => {
+    if (viewportLayout === 'max-model') {
+      setMachineTab('none');
+    }
+  }, [viewportLayout]);
 
   // 4-second (4000 ms) Paper Test Success overlay auto-hide
   useEffect(() => {
@@ -284,6 +310,13 @@ export const ViewportPane = memo(function ViewportPane() {
           st.slicer.lineWidthMm,
           st.slicer.layerHeightMm,
         );
+        const hasSupports = (timeline.totalActualSupportBeads ?? 0) > 0;
+        compiledPlanRef.current = {
+          signature: activeSliceJobSigRef.current,
+          gcode: done.fullGcode,
+          timeline,
+          hasSupportsOrAdhesion: hasSupports,
+        };
         syncStudioTimeline(timeline);
         lastCompletedSliceSigRef.current = activeSliceJobSigRef.current;
         const printerIdle =
@@ -492,6 +525,21 @@ export const ViewportPane = memo(function ViewportPane() {
 
       const st = useLabStore.getState();
       const compiled = compileGcodeToCommandBuffer(gcode);
+      const timeline = buildGcodeTimeline(
+        compiled,
+        st.slicer.lineWidthMm,
+        st.slicer.layerHeightMm,
+      );
+      if (compiled.count === 0 || timeline.segments.length === 0) {
+        st.setSlicingState({
+          slicingStatus: 'error',
+          slicingProgress: 0,
+          slicingStageLabel: null,
+          slicingError: `Invalid or empty G-code (${displayName}): zero printable moves found.`,
+        });
+        st.setPlaybackState({ playing: false });
+        return;
+      }
       const bounds = compiled.boundsMm ?? [0, 0, 0, 0, 0, 0];
       const outOfBounds =
         bounds[3] > bounds[0] &&
@@ -508,11 +556,6 @@ export const ViewportPane = memo(function ViewportPane() {
       vp.clearTreeSupportMesh();
       vp.setPrintPresentationState({ isCustomGcodeMode: true, isPrintingOrPaused: false });
 
-      const timeline = buildGcodeTimeline(
-        compiled,
-        st.slicer.lineWidthMm,
-        st.slicer.layerHeightMm,
-      );
       const tlInfo = vp.loadCompiledTimeline(timeline);
       syncStudioTimeline(timeline);
 
@@ -698,12 +741,15 @@ export const ViewportPane = memo(function ViewportPane() {
         simBridge.reset();
         vp.clearActiveTimeline();
         vp.clearTreeSupportMesh();
-        const compiled = compileGcodeToCommandBuffer(st.slicedGcode);
-        const timeline = buildGcodeTimeline(
-          compiled,
-          st.slicer.lineWidthMm,
-          st.slicer.layerHeightMm,
-        );
+        const cachedPlan = compiledPlanRef.current;
+        const timeline =
+          cachedPlan && cachedPlan.signature === liveSig && cachedPlan.gcode === st.slicedGcode
+            ? cachedPlan.timeline
+            : buildGcodeTimeline(
+                compileGcodeToCommandBuffer(st.slicedGcode),
+                st.slicer.lineWidthMm,
+                st.slicer.layerHeightMm,
+              );
         const tlInfo = vp.loadCompiledTimeline(timeline);
         st.setPostPrintStage('none', tlInfo.hasSupportsOrAdhesion);
         st.setPlaybackState({ playing: false });
@@ -875,6 +921,14 @@ export const ViewportPane = memo(function ViewportPane() {
     simBridgeRef.current?.setProcessConfig(printerProcess, slsConfig, slaConfig);
   }, [printerProcess, slsConfig, slaConfig]);
 
+  useEffect(() => {
+    sceneRef.current?.setSurfaceQuality(printerProcess, {
+      layerHeightMm: slicer.layerHeightMm,
+      cured: slaUvCured,
+      finish: slicer.filamentFinish,
+    });
+  }, [printerProcess, slicer.layerHeightMm, slicer.filamentFinish, slaUvCured]);
+
   // Reactive real-time slicing whenever any Model/Slicer setting changes (0ms toggles, ~80ms sliders)
   useEffect(() => {
     if (!viewportActions || !model || isCustomGcode || postPrintStage !== 'none') {
@@ -1019,23 +1073,30 @@ export const ViewportPane = memo(function ViewportPane() {
   const poly = POLYMER_PROFILES[slicer.polymer];
   const slsMat = SLS_MATERIALS[slsConfig.material];
   const slaMat = SLA_MATERIALS[slaConfig.material];
+  const isFinishStageActive = activeMainView === 'finish' && postPrintStage !== 'none';
   const isPostPrintCooling =
+    isFinishStageActive ||
+    postPrintStage !== 'none' ||
     lifecycleState === SimLifecycleState.FINISHING ||
     lifecycleState === SimLifecycleState.COMPLETED ||
     lifecycleState === SimLifecycleState.COOLDOWN;
   const underMeltActive =
     printerProcess === 'fdm' &&
+    !isPostPrintCooling &&
     (activeFaults.includes('under_melt') || slicer.nozzleTempC < poly.minMeltNozzleTemp);
   const overheatActive =
     printerProcess === 'fdm' &&
+    !isPostPrintCooling &&
     (activeFaults.includes('overheat_nozzle') ||
       activeFaults.includes('overheat_bed') ||
-      (!isPostPrintCooling &&
-        (slicer.nozzleTempC > poly.overheatNozzleTemp || slicer.bedTempC > poly.overheatBedTemp)));
+      slicer.nozzleTempC > poly.overheatNozzleTemp ||
+      slicer.bedTempC > poly.overheatBedTemp);
   const fanOffWarningActive =
     printerProcess === 'fdm' &&
+    !isPostPrintCooling &&
+    lifecycleState === SimLifecycleState.PRINTING &&
     (activeFaults.includes('heat_buildup') ||
-      (isPrintingOrPaused && currentLayer >= 1 && slicer.fanPercent === 0 && poly.id === 'PLA'));
+      (currentLayer >= 1 && slicer.fanPercent === 0 && poly.id === 'PLA'));
   const liveSliceSignature = getLiveSliceSignature({
     printerProcess,
     model,
@@ -1075,42 +1136,44 @@ export const ViewportPane = memo(function ViewportPane() {
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            data-testid="lod-toggle-btn"
-            onClick={() => setLodMode((m) => (m === 'auto' ? 4 : m === 4 ? 8 : 'auto'))}
-            className="rounded-lg border border-[#E4E4E7] bg-[#F3F4F6] px-2 py-1 font-mono text-[10px] font-medium text-[#111113] hover:bg-white"
-          >
-            LOD:{lodMode === 'auto' ? 'Auto' : `${lodMode}g`}
-          </button>
+        {!isFinishStageActive && (
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              data-testid="lod-toggle-btn"
+              onClick={() => setLodMode((m) => (m === 'auto' ? 4 : m === 4 ? 8 : 'auto'))}
+              className="rounded-lg border border-[#E4E4E7] bg-[#F3F4F6] px-2 py-1 font-mono text-[10px] font-medium text-[#111113] hover:bg-white"
+            >
+              LOD:{lodMode === 'auto' ? 'Auto' : `${lodMode}g`}
+            </button>
 
-          <button
-            type="button"
-            data-testid="maximize-printer-btn"
-            onClick={() =>
-              setViewportLayout(viewportLayout === 'max-printer' ? 'split' : 'max-printer')
-            }
-            title={viewportLayout === 'max-printer' ? 'Restore Split View' : 'Maximize 3D Printer'}
-            className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#E4E4E7] bg-white text-[#52525B] hover:bg-[#F3F4F6] hover:text-[#111113]"
-          >
-            {viewportLayout === 'max-printer' ? (
-              <Minimize2 className="h-3.5 w-3.5" />
-            ) : (
-              <Maximize2 className="h-3.5 w-3.5" />
-            )}
-          </button>
+            <button
+              type="button"
+              data-testid="maximize-printer-btn"
+              onClick={() =>
+                setViewportLayout(viewportLayout === 'max-printer' ? 'split' : 'max-printer')
+              }
+              title={viewportLayout === 'max-printer' ? 'Restore Split View' : 'Maximize 3D Printer'}
+              className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#E4E4E7] bg-white text-[#52525B] hover:bg-[#F3F4F6] hover:text-[#111113]"
+            >
+              {viewportLayout === 'max-printer' ? (
+                <Minimize2 className="h-3.5 w-3.5" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5" />
+              )}
+            </button>
 
-          <button
-            type="button"
-            data-testid="minimize-printer-btn"
-            onClick={() => setViewportLayout('max-model')}
-            title="Minimize 3D Printer"
-            className="flex h-7 items-center rounded-lg border border-[#E4E4E7] bg-white px-2 text-[10px] font-medium text-[#52525B] hover:bg-[#F3F4F6] hover:text-[#111113]"
-          >
-            Min
-          </button>
-        </div>
+            <button
+              type="button"
+              data-testid="minimize-printer-btn"
+              onClick={() => setViewportLayout('max-model')}
+              title="Minimize 3D Printer"
+              className="flex h-7 items-center rounded-lg border border-[#E4E4E7] bg-white px-2 text-[10px] font-medium text-[#52525B] hover:bg-[#F3F4F6] hover:text-[#111113]"
+            >
+              Min
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Main 3D Canvas Stage */}
@@ -1119,6 +1182,16 @@ export const ViewportPane = memo(function ViewportPane() {
           ref={mountRef}
           data-testid="viewport-canvas-container"
           className="h-full w-full"
+        />
+        <OrientationGizmo
+          visible={
+            !(activeMainView === 'finish' && postPrintStage !== 'none') &&
+            viewportLayout !== 'max-model'
+          }
+          testIdPrefix="printer"
+          getCameraQuaternion={getGizmoQuaternion}
+          onSnapAxis={handleGizmoSnap}
+          onOrbitDelta={handleGizmoOrbit}
         />
 
         {/* Real-Time Overheating / Stopped-Fan / Stale-Settings Banner */}
@@ -1330,8 +1403,9 @@ export const ViewportPane = memo(function ViewportPane() {
         )}
       </div>
 
-      {/* Real-World 3D Printer Operational Machine Controls Dock */}
-      <div className="z-10 max-h-[45%] shrink-0 overflow-y-auto border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 backdrop-blur-md md:max-h-none md:overflow-visible">
+      {/* Real-World 3D Printer Operational Machine Controls Dock (Hidden on Finish Stage) */}
+      {!isFinishStageActive && (
+        <div className="z-10 max-h-[45%] shrink-0 overflow-y-auto border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 backdrop-blur-md md:max-h-none md:overflow-visible">
         {/* Process-Adaptive Operational Machine Controls Dock */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div
@@ -2081,7 +2155,8 @@ export const ViewportPane = memo(function ViewportPane() {
             )}
           </div>
         </div>
-      </div>
+        </div>
+      )}
     </section>
   );
 });

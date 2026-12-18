@@ -397,8 +397,8 @@ export function buildSlaPrinterRig(): SlaRigNodes {
   couplerHub.renderOrder = 1;
   const couplerBand = new THREE.Mesh(new THREE.BoxGeometry(22, 6, 4), darkAnodizedMat);
   couplerBand.renderOrder = 1;
-  const lowerShaft = new THREE.Mesh(new THREE.CylinderGeometry(5.5, 5.5, 52, 14), machinedSteelMat);
-  lowerShaft.position.set(0, 32, 0);
+  const lowerShaft = new THREE.Mesh(new THREE.CylinderGeometry(5.5, 5.5, 64, 14), machinedSteelMat);
+  lowerShaft.position.set(0, 34, 0);
   lowerShaft.renderOrder = 1;
   zDriveCoupler.add(couplerHub, couplerBand, lowerShaft);
   zStepperGroup.add(stepperBody, zDriveCoupler);

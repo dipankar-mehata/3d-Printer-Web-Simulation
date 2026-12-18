@@ -145,7 +145,11 @@ export class ModelStudioScene {
 
     this.orbit = new OrbitControls(this.camera, container);
     this.orbit.enableDamping = true;
-    this.orbit.dampingFactor = 0.08;
+    this.orbit.dampingFactor = 0.085;
+    this.orbit.rotateSpeed = 0.85;
+    this.orbit.zoomSpeed = 0.95;
+    this.orbit.panSpeed = 0.85;
+    this.orbit.screenSpacePanning = true;
     this.orbit.target.set(0, 14, 0);
     this.orbit.maxPolarAngle = Math.PI * 0.495;
     this.orbit.minDistance = 25;
@@ -460,8 +464,32 @@ export class ModelStudioScene {
     };
   }
 
+  private clampPartScaleToBuildVolume(): boolean {
+    if (!this.partMesh) return false;
+    this.partMesh.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(this.partMesh);
+    if (box.isEmpty()) return false;
+    const size = new THREE.Vector3();
+    box.getSize(size);
+    const maxW = this.bedSizeMm[0] - 2;
+    const maxD = this.bedSizeMm[1] - 2;
+    const maxH = 248;
+    const factor = Math.min(
+      size.x > maxW ? maxW / size.x : 1,
+      size.z > maxD ? maxD / size.z : 1,
+      size.y > maxH ? maxH / size.y : 1,
+    );
+    if (factor < 0.999) {
+      this.partMesh.scale.multiplyScalar(factor);
+      this.partMesh.updateMatrixWorld(true);
+      return true;
+    }
+    return false;
+  }
+
   private handlePartTransformUpdated(): void {
     if (!this.partMesh) return;
+    this.clampPartScaleToBuildVolume();
     this.partMesh.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(this.partMesh);
     if (Number.isFinite(box.min.y) && Math.abs(box.min.y) > 0.001) {
@@ -516,6 +544,37 @@ export class ModelStudioScene {
       Math.max(0.1, next.scale[2]),
     );
     this.handlePartTransformUpdated();
+  }
+
+  public getCameraQuaternion(out: THREE.Quaternion): THREE.Quaternion {
+    return out.copy(this.camera.quaternion);
+  }
+
+  public snapCameraToAxis(axis: '+X' | '-X' | '+Y' | '-Y' | '+Z' | '-Z'): void {
+    const dist = Math.max(85, this.camera.position.distanceTo(this.orbit.target));
+    const t = this.orbit.target;
+    const dirs: Record<typeof axis, [number, number, number]> = {
+      '+X': [1, 0.08, 0],
+      '-X': [-1, 0.08, 0],
+      '+Y': [0, 1, 0.04],
+      '-Y': [0, -0.35, 1],
+      '+Z': [0, 0.08, 1],
+      '-Z': [0, 0.08, -1],
+    };
+    const [dx, dy, dz] = dirs[axis];
+    const v = new THREE.Vector3(dx, dy, dz).normalize().multiplyScalar(dist);
+    this.camera.position.copy(t).add(v);
+    this.orbit.update();
+  }
+
+  public orbitByDelta(dx: number, dy: number): void {
+    const offset = this.camera.position.clone().sub(this.orbit.target);
+    const sph = new THREE.Spherical().setFromVector3(offset);
+    sph.theta -= dx * 0.012;
+    sph.phi = THREE.MathUtils.clamp(sph.phi - dy * 0.012, 0.08, Math.PI * 0.495);
+    offset.setFromSpherical(sph);
+    this.camera.position.copy(this.orbit.target).add(offset);
+    this.orbit.update();
   }
 
   public frameCameraOnModel(): void {

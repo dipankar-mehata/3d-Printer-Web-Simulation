@@ -78,8 +78,13 @@ impl LayerSdfGrid {
         max_y: f32,
         cell_mm: f32,
     ) -> Self {
-        let nx = (((max_x - min_x) / cell_mm).ceil() as usize + 1).max(4);
-        let ny = (((max_y - min_y) / cell_mm).ceil() as usize + 1).max(4);
+        let raw_nx = (((max_x - min_x) / cell_mm).ceil() as usize + 1).max(4);
+        let raw_ny = (((max_y - min_y) / cell_mm).ceil() as usize + 1).max(4);
+        let nx = raw_nx.min(256);
+        let ny = raw_ny.min(256);
+        let cell_mm = cell_mm
+            .max((max_x - min_x).max(1.0) / (nx - 1) as f32)
+            .max((max_y - min_y).max(1.0) / (ny - 1) as f32);
         let mut inside = vec![false; nx * ny];
         let mut dist = vec![1e6f32; nx * ny];
 
