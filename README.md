@@ -6,7 +6,7 @@ A client-side, local 3D Printing Virtual Lab** supporting **FDM**, **SLS**, and 
 
 ---
 
-## Key Features
+## Key Features 
 
 ### 1. Multi-Process 3D Printer Digital Twins
 - **FDM (Filament — PLA, PETG, ABS):**
