@@ -446,6 +446,14 @@ export interface LabStoreState {
   homedAtLeastOnce: boolean;
   postPrintStage: PostPrintStage;
   hasPrintableSupports: boolean;
+  supportAnalysis: {
+    needsSupports: boolean;
+    overhangTriangleCount: number;
+    maxOverhangDeg: number;
+    islandCount: number;
+  };
+  supportWarningFlash: boolean;
+  allowUnsupportedDemo: boolean;
   themeMode: 'light' | 'dark';
 
   diagnostics: DiagnosticEvent[];
@@ -559,6 +567,14 @@ export interface LabStoreState {
   }) => void;
   setPlaybackState: (patch: { playing?: boolean; speedMultiplier?: number }) => void;
   setPostPrintStage: (stage: PostPrintStage, hasSupports?: boolean) => void;
+  setSupportAnalysis: (analysis: {
+    needsSupports: boolean;
+    overhangTriangleCount: number;
+    maxOverhangDeg: number;
+    islandCount: number;
+  }) => void;
+  setAllowUnsupportedDemo: (allow: boolean) => void;
+  triggerSupportWarningFlash: () => void;
   markObjectiveComplete: (key: string) => void;
   setHomedAtLeastOnce: (v: boolean) => void;
   setInferenceTier: (tier: InferenceTier) => void;
@@ -656,7 +672,7 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
     supports: true,
     overhangs: false,
   },
-  viewportLayout: 'split',
+  viewportLayout: 'max-model',
   pipCollapsed: false,
   activeMainView: 'studio',
   modelSourceMode: 'default',
@@ -725,6 +741,14 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
   homedAtLeastOnce: false,
   postPrintStage: 'none',
   hasPrintableSupports: false,
+  supportAnalysis: {
+    needsSupports: false,
+    overhangTriangleCount: 0,
+    maxOverhangDeg: 0,
+    islandCount: 0,
+  },
+  supportWarningFlash: false,
+  allowUnsupportedDemo: false,
   themeMode:
     typeof window !== 'undefined' && window.localStorage?.getItem('lab-theme-mode') === 'dark'
       ? 'dark'
@@ -1008,6 +1032,9 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
       tutorialStep: 0,
       activeMainView: 'studio',
       endAnalysisFloating: false,
+      viewportLayout: 'max-model',
+      pipCollapsed: false,
+      supportWarningFlash: false,
     }),
   setTutorialStep: (tutorialStep) => set({ tutorialStep }),
   closeTutorial: (markCompleted = true) => {
@@ -1097,6 +1124,9 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
       slaUvCured: false,
       activeMainView: 'studio',
       endAnalysisFloating: false,
+      viewportLayout: 'max-model',
+      pipCollapsed: false,
+      supportWarningFlash: false,
       maxMeltSeverityRecorded: 0,
       meltSeverity: 0,
       heatBuildupSeverity: 0,
@@ -1158,6 +1188,9 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
     set((state) => ({
       activeMainView: 'studio',
       endAnalysisFloating: false,
+      viewportLayout: 'max-model',
+      pipCollapsed: false,
+      supportWarningFlash: false,
       isCustomGcode: patch.isCustomGcode,
       customGcodeName: patch.customGcodeName !== undefined ? patch.customGcodeName : state.customGcodeName,
       customGcodeDialect:
@@ -1198,6 +1231,8 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
         printerProcess === 'fdm' ? 0.2 : printerProcess === 'sls' ? 0.1 : 0.05;
       return {
         printerProcess,
+        viewportLayout: 'max-model',
+        pipCollapsed: false,
         playing: false,
         lifecycleState: SimLifecycleState.IDLE,
         currentLayer: 0,
@@ -1321,6 +1356,15 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
       hasPrintableSupports: hasSupports !== undefined ? hasSupports : state.hasPrintableSupports,
     })),
 
+  setSupportAnalysis: (supportAnalysis) => set({ supportAnalysis }),
+  setAllowUnsupportedDemo: (allowUnsupportedDemo) => set({ allowUnsupportedDemo }),
+  triggerSupportWarningFlash: () => {
+    set({ supportWarningFlash: true });
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => set({ supportWarningFlash: false }), 1400);
+    }
+  },
+
   markObjectiveComplete: (key) =>
     set((state) => {
       if (state.completedObjectives[key]) return state;
@@ -1390,6 +1434,9 @@ export const useLabStore = create<LabStoreState>((set, get) => ({
       slaUvCured: false,
       activeMainView: 'studio',
       endAnalysisFloating: false,
+      viewportLayout: 'max-model',
+      pipCollapsed: false,
+      supportWarningFlash: false,
       maxMeltSeverityRecorded: 0,
       meltSeverity: 0,
       heatBuildupSeverity: 0,

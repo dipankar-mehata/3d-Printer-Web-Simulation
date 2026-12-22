@@ -725,6 +725,14 @@ export const ViewportPane = memo(function ViewportPane() {
       },
       sendGcodeToPrinter: () => {
         const st = useLabStore.getState();
+        const needsSupports =
+          st.printerProcess !== 'sls' &&
+          !st.allowUnsupportedDemo &&
+          (st.supportAnalysis.needsSupports || (st.model?.overhangRatio ?? 0) > 0.04);
+        if (needsSupports && !st.slicer.supportsEnabled) {
+          st.triggerSupportWarningFlash();
+          return;
+        }
         const liveSig = getLiveSliceSignature(st);
         const staleSlice =
           !st.isCustomGcode &&
@@ -774,13 +782,21 @@ export const ViewportPane = memo(function ViewportPane() {
         simBridge.setProcessConfig(st.printerProcess, st.slsConfig, st.slaConfig);
         st.markGcodeTransmitted();
         st.setActiveMainView('studio');
-        if (st.viewportLayout === 'max-model') {
-          st.setViewportLayout('max-printer');
-        }
+        st.setViewportLayout('max-printer');
       },
       setPlayback: (nextPlaying, speed) => {
         const st = useLabStore.getState();
         const effectiveSpeed = speed ?? st.speedMultiplier;
+        if (nextPlaying) {
+          const needsSupports =
+            st.printerProcess !== 'sls' &&
+            !st.allowUnsupportedDemo &&
+            (st.supportAnalysis.needsSupports || (st.model?.overhangRatio ?? 0) > 0.04);
+          if (needsSupports && !st.slicer.supportsEnabled) {
+            st.triggerSupportWarningFlash();
+            return;
+          }
+        }
         if (nextPlaying && !st.slicedGcode) {
           pendingPrintAfterSliceRef.current = true;
           if (st.slicingStatus !== 'slicing') {

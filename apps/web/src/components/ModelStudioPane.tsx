@@ -63,6 +63,14 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
   const autoScaleNotice = useLabStore((s) => s.autoScaleNotice);
   const gcodeTransmittedAt = useLabStore((s) => s.gcodeTransmittedAt);
   const sentSliceSignature = useLabStore((s) => s.sentSliceSignature);
+  const supportAnalysis = useLabStore((s) => s.supportAnalysis);
+  const allowUnsupportedDemo = useLabStore((s) => s.allowUnsupportedDemo);
+  const triggerSupportWarningFlash = useLabStore((s) => s.triggerSupportWarningFlash);
+  const supportsRequiredAndOff =
+    printerProcess !== 'sls' &&
+    !allowUnsupportedDemo &&
+    !slicer.supportsEnabled &&
+    (supportAnalysis.needsSupports || (model?.overhangRatio ?? 0) > 0.04);
   const lifecycleState = useLabStore((s) => s.lifecycleState);
   const playing = useLabStore((s) => s.playing);
   const totalLayers = useLabStore((s) => s.totalLayers);
@@ -816,19 +824,45 @@ export const ModelStudioPane = memo(function ModelStudioPane() {
               </div>
             )}
 
+            {/* Support Gate Notice (Fix 3) */}
+            {supportsRequiredAndOff && (
+              <div
+                data-testid="support-required-banner"
+                role="alert"
+                className="support-warning-pulse mt-3 rounded-xl border border-red-500/70 bg-red-500/10 px-2.5 py-2 text-[10.5px] font-semibold leading-snug text-red-700 dark:text-red-300"
+              >
+                ⚠ Support Structures Required — Overhangs exceed 45° or floating islands detected. Enable Supports before printing.
+              </div>
+            )}
+            {printerProcess !== 'sls' && allowUnsupportedDemo && !slicer.supportsEnabled && (
+              <div
+                data-testid="unsupported-trial-badge"
+                className="mt-3 rounded-xl border border-amber-500/60 bg-amber-500/10 px-2.5 py-1.5 text-[10.5px] font-semibold text-amber-800 dark:text-amber-200"
+              >
+                Unsupported Trial Mode (Exp. 7) — Supports intentionally OFF for overhang demo.
+              </div>
+            )}
+
             {/* Handoff & Download Actions */}
             <div className="mt-3 space-y-1.5">
               <button
                 type="button"
                 data-testid="send-gcode-btn"
                 disabled={totalLayers === 0}
+                aria-disabled={supportsRequiredAndOff}
                 onClick={() => {
+                  if (supportsRequiredAndOff) {
+                    triggerSupportWarningFlash();
+                    return;
+                  }
                   viewportActions?.sendGcodeToPrinter();
                 }}
                 className={`touch-target flex h-9 w-full items-center justify-center gap-1.5 rounded-xl text-[11px] font-semibold shadow-xs transition disabled:opacity-40 ${
-                  settingsChangedAfterSend
-                    ? 'border border-amber-500 bg-amber-500 text-white hover:bg-amber-600'
-                    : 'bg-[#111113] text-white hover:bg-[#27272A]'
+                  supportsRequiredAndOff
+                    ? 'cursor-not-allowed border border-red-500/50 bg-red-600/20 text-red-800 dark:text-red-200'
+                    : settingsChangedAfterSend
+                      ? 'border border-amber-500 bg-amber-500 text-white hover:bg-amber-600'
+                      : 'bg-[#111113] text-white hover:bg-[#27272A]'
                 }`}
               >
                 <Send className="h-3.5 w-3.5" />

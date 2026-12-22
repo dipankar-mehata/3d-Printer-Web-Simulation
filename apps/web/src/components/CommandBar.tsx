@@ -5,6 +5,7 @@ import {
   Box,
   ChevronDown,
   Download,
+  FlaskConical,
   GraduationCap,
   HardDrive,
   Moon,
@@ -17,22 +18,21 @@ import {
 import { strToU8, zipSync } from 'fflate';
 import {
   PRINTER_PROCESS_LABELS,
-  type LabScenarioId,
   type PrinterProcessType,
 } from '@lab/protocol';
 import { evaluateLabProgress } from '../diagnostics/labEvaluator';
 import {
   buildSanitizedTelemetrySnapshot,
-  LAB_DEFINITIONS,
   useLabStore,
 } from '../store/useLabStore';
+import { VirtualLabsPanel } from '../labs/VirtualLabsPanel';
 
 export const CommandBar = memo(function CommandBar() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [labsOpen, setLabsOpen] = useState(false);
 
-  const activeLab = useLabStore((s) => s.activeLab);
   const printerProcess = useLabStore((s) => s.printerProcess);
   const setPrinterProcess = useLabStore((s) => s.setPrinterProcess);
   const slsConfig = useLabStore((s) => s.slsConfig);
@@ -56,7 +56,6 @@ export const CommandBar = memo(function CommandBar() {
   const completedObjectives = useLabStore((s) => s.completedObjectives);
   const viewportActions = useLabStore((s) => s.viewportActions);
 
-  const setActiveLab = useLabStore((s) => s.setActiveLab);
   const setStorageModalOpen = useLabStore((s) => s.setStorageModalOpen);
   const setRightDrawerOpen = useLabStore((s) => s.setRightDrawerOpen);
   const setChatDrawerOpen = useLabStore((s) => s.setChatDrawerOpen);
@@ -180,23 +179,6 @@ export const CommandBar = memo(function CommandBar() {
           <span className="hidden h-4 w-px bg-[#E4E4E7] sm:inline-block" />
 
           <label className="flex items-center gap-1.5 text-[#71717A]">
-            <span className="hidden md:inline text-[11px] font-medium">Lab</span>
-            <select
-              aria-label="Guided Lab Scenario"
-              data-testid="lab-selector"
-              value={activeLab}
-              onChange={(e) => setActiveLab(e.target.value as LabScenarioId)}
-              className="max-w-[115px] sm:max-w-[150px] lg:max-w-[170px] truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:opacity-90 focus:outline-none"
-            >
-              {Object.values(LAB_DEFINITIONS).map((def) => (
-                <option key={def.id} value={def.id}>
-                  {def.title}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="flex items-center gap-1.5 text-[#71717A]">
             <span className="hidden lg:inline text-[11px] font-medium">Printer</span>
             <select
               aria-label="3D Printer Process"
@@ -308,6 +290,17 @@ export const CommandBar = memo(function CommandBar() {
             className="hidden"
             data-testid="model-file-input"
           />
+          <button
+            type="button"
+            data-testid="open-virtual-labs-btn"
+            onClick={() => setLabsOpen(true)}
+            title="Open 16 Interactive Virtual Labs (FDM, SLA, SLS, MJ, BJ)"
+            className="touch-target flex h-8 items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11px] font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-recessed)]"
+          >
+            <FlaskConical className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+            <span className="hidden sm:inline">Labs</span>
+          </button>
+
           <button
             type="button"
             data-testid="tutorial-btn"
@@ -436,6 +429,7 @@ export const CommandBar = memo(function CommandBar() {
           </div>
         )}
       </div>
+      <VirtualLabsPanel open={labsOpen} onClose={() => setLabsOpen(false)} />
     </header>
   );
 });

@@ -1386,9 +1386,22 @@ export class ViewportScene {
     if (!this.finishStageActive) {
       this.setFinishStageActive(true, { slsPowderCleared: false });
     }
-    this.finishStage.startAnimation(mode, () => {
-      onDone();
-    });
+    this.finishStage.startAnimation(
+      mode,
+      () => {
+        onDone();
+      },
+      this.clippingGroup,
+    );
+    const sphere = this.finishStage.getActiveEnclosureBoundingSphere();
+    if (sphere && (mode === 'sla_wash' || mode === 'sla_cure')) {
+      const fovRad = THREE.MathUtils.degToRad(this.camera.fov);
+      const dist = (sphere.radius / Math.sin(fovRad / 2)) * 1.45;
+      const dir = new THREE.Vector3(0.7, 0.52, 0.85).normalize();
+      this.orbit.target.copy(sphere.center);
+      this.camera.position.copy(sphere.center).addScaledVector(dir, Math.max(120, dist));
+      this.orbit.update();
+    }
   }
 
   private disposeActiveRig(): void {

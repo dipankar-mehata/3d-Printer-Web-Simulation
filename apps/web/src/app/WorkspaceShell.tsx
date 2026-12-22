@@ -8,6 +8,7 @@ import { StorageModal } from '../components/StorageModal';
 import { TelemetryDrawer } from '../components/TelemetryDrawer';
 import { TutorialOverlay } from '../components/TutorialOverlay';
 import { ViewportPane } from '../components/ViewportPane';
+import { LabStepLockEngine } from '../labs/LabStepLockEngine';
 import { useLabStore } from '../store/useLabStore';
 import { useFloatingDrag } from '../utils/floatingDrag';
 
@@ -232,6 +233,7 @@ export function WorkspaceShell() {
 
       <StorageModal />
       <TutorialOverlay />
+      <LabStepLockEngine />
     </div>
   );
 }

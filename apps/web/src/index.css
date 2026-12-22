@@ -150,3 +150,18 @@ html.dark ::-webkit-scrollbar-thumb {
     min-width: 44px;
   }
 }
+
+@keyframes supportPulse {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.35);
+  }
+  50% {
+    opacity: 0.78;
+    box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.14);
+  }
+}
+
+.support-warning-pulse {
+  animation: supportPulse 1.4s ease-in-out infinite;
+}
