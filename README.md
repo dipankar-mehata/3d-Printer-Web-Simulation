@@ -1,80 +1,119 @@
-# Open-Source 3D Printing Virtual Lab
+# 3D Printing Virtual Lab (FDM · SLA · SLS)
 
-A client-side, local 3D Printing Virtual Lab** supporting **FDM**, **SLS**, and **SLA** additive manufacturing at arbitrary user scale.
+A **100% client-side, zero-cost, open-source 3D Printing Virtual Lab** built with **pure HTML5, CSS3, and Vanilla JavaScript (ES6+ Modules & Web Workers)**—no build tools, no bundlers, no backend servers, and no recurring hosting cost.
+
+Includes both the full **3D Printing Virtual Lab Simulator** (`3d-printing-vlab/`) and **14 completely isolated, standalone virtual lab modules** (`labs/`).
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![CI](https://github.com/dipankar-mehata/3d-Printer-Web-Simulation/actions/workflows/ci.yml/badge.svg)](./.github/workflows/ci.yml)
 
 ---
 
-## Key Features 
+## Features
 
-### 1. Multi-Process 3D Printer Digital Twins
-- **FDM (Filament — PLA, PETG, ABS):**
-  - Articulated X-bed (`BedCarriage_X`), Y/Z printhead (`ZCarriageBridge` + `PrintHeadCarriage_Y`), rotating dual Z-leadscrews, flexing PTFE tube, rotating filament spool, and heated brass nozzle.
-  - Real-time 4-corner elongating leveling screws, helical compression springs, and knurled thumbwheels with exact bed tilt plane & Z-offset physics.
-  - Continuous `G28` homing trajectory, `G29` auto bed leveling mesh, under-melt temperature guard, and lumped-capacitance thermal ODEs (natural + forced fan convection).
-- **SLS (Selective Laser Sintering — PA12, AlSi10Mg, Ti6Al4V):**
-  - Powder-bed chamber, recessed build piston, feed hopper, overflow bin, X-Y galvo laser scanning mirror, and motorized recoater roller with sweep-synchronized powder dust particles.
-- **SLA (405 nm UV Resin — Standard, Tough ABS-Like, High-Temp):**
-  - Transparent lower optical chassis exposing the pulsing **405 nm UV LED matrix**, upward collimated UV optical rays, **flashing Monochrome Masking LCD** slice silhouettes, and rotating Z-axis stepper drive coupler.
-  - Inverted Z-axis build plate, resin vat with FEP film, and plunge/expose/peel layer curing cycle.
-
-### 2. Dual-Viewport Workspace & Interactive Part Inspector
-- **Viewport A — 3D Model & Slicer Studio:**
-  - **Create Model:** Built-in parametric 3D creator (Cube, Cylinder, Cone, Sphere, Arch/Bridge, Hollow Bracket) with live dimensions, rotation, scale, and bed drop (`minZ = 0`).
-  - **Import Model:** Drag-and-drop `.stl` (ASCII & Binary), `.obj`, `.3mf` (`fflate`), `.glb`/`.gltf`, and `.gcode` with automatic centering, unit normalization, and `manifold-3d` repair.
-  - **Real-Time Rust/WASM Slicer:** $O(N+K)$ sweep-line slicing, `Grid` / `Honeycomb` / `Gyroid` infill with live Density (`0–100%`) & Angle (`0°–180°`), and grounded organic Tree / Standard supports.
-- **Viewport B — 3D Printer Simulation:**
-  - Deterministic layer-by-layer deposition (`ExtrusionPool` + `SupportExtrusionPool`) with non-skipping, non-overwriting layer scrubbing.
-  - **Click-to-Inspect Hardware Parts:** Click or tap any part on the FDM, SLS, or SLA printer to highlight only that sub-assembly cleanly and view its **Uses** and **Print Impact** in a frosted-glass dialog.
-  - **Maximize / Minimize & Draggable PiP:** Maximize either viewport with a live, freely draggable Picture-in-Picture preview of the other.
-- **Post-Print Finish Page & End Result Analysis:**
-  - Process-specific post-processing: FDM support removal with guarded glass-shatter effect, SLS powder clearing, and SLA **IPA Wash Tank** + **Top-Down 405 nm UV Curing Chamber** projecting downward UV beams onto the rotating part.
-  - Docked or freely floating End Result Analysis card with `×` Cut button and automatic dismissal on view changes.
-- **Light & Dark Monochromatic Themes:** CSS-variable-driven theming synced across UI, `uPlot` telemetry charts, and both Three.js viewports.
-- **All-Device Responsive:** Tuned for Desktop, Tablet, iOS, and Android (`100dvh`, safe-area insets, touch orbit/pinch-pan).
-
-### 3. Client-Side AI Lab Assistant & Guided Labs
-- **Guided Labs (1–6):** Interactive calibration, overhang/support, thermal, and multi-process diagnostics.
-- **Hybrid RAG + Local LLM:** `Orama` hybrid BM25/vector search + 4-layer domain guardrail, with optional WebGPU (`@mlc-ai/web-llm`) and CPU WASM (`wllama`) inference cached in OPFS/Cache API with SHA-256 verification.
+- **Three Realistic 3D Printer Rigs (WebGL2 / Three.js):**
+  - **FDM (Fused Deposition Modeling):** Pole-locked Cartesian gantry with straight vertical Z guide poles, linear bearings, dual Z leadscrews, elongating 4-corner bed leveling screws & springs, flexing PTFE Bowden tube, machined flanged filament spool, heatsink fins, dual cooling ducts, PEI grid plate, and live status LCD.
+  - **SLA (Stereolithography):** Transparent lower optical housing exposing a pulsing `405 nm` UV LED matrix, unobstructed monochrome masking LCD screen, enlarged crystal-clear resin vat with see-through photopolymer resin, inverted Z-axis build plate, and post-print IPA Wash + UV Cure Chamber.
+  - **SLS (Selective Laser Sintering):** Rigidly bolted overhead laser gantry & X-Y galvo scanning mirror, powder feed hopper & overflow chute, non-rotating linear recoater roller (`-X → +X` and `+X → -X` continuous sweep with leading-edge powder dust particles), downward-stepping Z build piston, and post-print powder clearing.
+- **Interactive Tap-to-Inspect & Construction Tours:** Tap/click any printer component to highlight it and inspect its **Uses** and **Working** (with smooth camera zoom-in during Labs 1, 9, and 12).
+- **Zero-Build Browser Slicer (`Web Worker`):** Clean-room pure JS slicing engine with `O(N+K)` Z-interval bucketing, Grid / Honeycomb / Gyroid infill, occupancy-cleared non-overlapping Tree & Linear supports, overhang detection, floating-island checks, support interface layers, and realistic flat-bottomed stadium extrusion beads.
+- **Real-Time Telemetry & End Result Analysis:** Continuous natural + forced-convection thermal ODEs (even at `0%` fan speed), deterministic layer scrubbing, print quality / tensile strength (`MPa`) / surface finish (`Ra µm`) / weight / print time analysis, and JSON/G-code export.
+- **Responsive Light & Dark Monochromatic UI:** Works smoothly across Desktop, Tablet, Android, and iOS with dynamic viewport units (`100dvh`), safe-area insets, touch orbit/pinch controls, and an unblurred 4-panel spotlight tutorial.
 
 ---
 
-## Tech Stack (100% Permissive Open-Source)
+## Repository Layout
 
-- **Frontend:** React 19, TypeScript (strict), Vite, Tailwind CSS, Zustand, `uPlot` (MIT)
-- **3D Graphics:** Three.js `WebGPURenderer` with automatic `WebGL2` fallback, `three-mesh-bvh`, `fflate` (MIT)
-- **Computational Geometry:** Rust `slicer-wasm` (`wasm-bindgen`, MIT), `manifold-3d` (Apache-2.0), `Clipper2` (BSL-1.0)
-- **AI / Search:** `Orama` (Apache-2.0), `@huggingface/transformers` (Apache-2.0), `@mlc-ai/web-llm` (Apache-2.0), `wllama` (MIT)
-- **Testing:** Vitest + Playwright (Chromium & WebKit)
+```text
+.
+├── 3d-printing-vlab/          # Full multi-process simulator (FDM, SLS, SLA)
+├── labs/                      # 14 completely isolated standalone virtual labs
+│   ├── 01_FDM_Construction_and_Working/
+│   ├── 02_FDM_Primitive_Component/
+│   ├── 03_FDM_Machine_Component_Supports/
+│   ├── 04_FDM_Complex_Component_Supports/
+│   ├── 05_FDM_Layer_Height_and_Speed/
+│   ├── 06_FDM_Infill_Patterns_and_Density/
+│   ├── 07_FDM_Angles_and_Self_Supporting_Designs/
+│   ├── 08_FDM_Support_Configurations/
+│   ├── 09_SLA_Construction_and_Working/
+│   ├── 10_SLA_Machine_Component_Supports/
+│   ├── 11_SLA_Complex_Component_Supports/
+│   ├── 12_SLS_Construction_and_Working/
+│   ├── 13_SLS_Machine_Component_Supports/
+│   └── 14_SLS_Complex_Component_Supports/
+├── .github/workflows/ci.yml   # Automated ESM syntax, language & isolation CI
+├── LICENSE                    # MIT License
+├── THIRD_PARTY_NOTICES.md     # Attribution for vendored MIT libraries
+├── SECURITY.md                # Security policy & threat model
+├── CONTRIBUTING.md            # Contribution guidelines
+└── CODE_OF_CONDUCT.md         # Community standards
+```
+
+Every folder inside `labs/` is **100% standalone**: it ships with its own `index.html`, `css/`, `js/` (vendored Three.js / `fflate` + strictly its single printer rig), `js/lab-config.js`, and required `.stl` sample models—with zero cross-folder dependencies.
 
 ---
 
-## Local Development & Verification
+## All 14 Standalone Virtual Labs
+
+| # | Folder | Printer | Focus |
+| :- | :--- | :---: | :--- |
+| 01 | `01_FDM_Construction_and_Working` | FDM | Auto-zoom part tour (`Back`/`Next`), Tap-to-Inspect, demo cube `Print` |
+| 02 | `02_FDM_Primitive_Component` | FDM | Primitive geometries & `PLA`/`PETG`/`ABS` |
+| 03 | `03_FDM_Machine_Component_Supports` | FDM | Machine components, `.stl` import & supports |
+| 04 | `04_FDM_Complex_Component_Supports` | FDM | Complex overhangs, Tree/Linear supports & removal |
+| 05 | `05_FDM_Layer_Height_and_Speed` | FDM | Layer height ridges (`0.08–0.36 mm`) & speed vs. time |
+| 06 | `06_FDM_Infill_Patterns_and_Density` | FDM | Grid / Honeycomb / Gyroid infill & live strength/weight/quality |
+| 07 | `07_FDM_Angles_and_Self_Supporting_Designs` | FDM | Overhang gauge (`30°–75°`), rotation & DfAM comparisons |
+| 08 | `08_FDM_Support_Configurations` | FDM | Linear vs. Tree, density, Z-gap & interface layer |
+| 09 | `09_SLA_Construction_and_Working` | SLA | Auto-zoom part tour, transparent UV optics & clear vat |
+| 10 | `10_SLA_Machine_Component_Supports` | SLA | Machine parts, 4 SLA resins, IPA wash & UV cure |
+| 11 | `11_SLA_Complex_Component_Supports` | SLA | Complex resin parts, supports, wash & cure |
+| 12 | `12_SLS_Construction_and_Working` | SLS | Auto-zoom part tour, bolted laser gantry & recoater |
+| 13 | `13_SLS_Machine_Component_Supports` | SLS | Machine parts, 4 SLS powders & dust clearing |
+| 14 | `14_SLS_Complex_Component_Supports` | SLS | Conformal/lattice/interlocking parts & powder clearing |
+
+---
+
+## Run Locally
+
+Because ES6 modules and Web Workers require HTTP (not `file://`), serve the repository with any static server:
 
 ```bash
-# Install dependencies
-npm install
-
-# Start local dev server
-npm run dev
-
-# Build protocol + typecheck + unit tests + production bundle
-npm run build:protocol
-npm run typecheck
-npm test
-npm run build
-
-# Verify Cloudflare Pages (<25 MiB/file & COOP/COEP headers) and permissive licenses
-npm run verify:cloudflare
-npm run license:check
-
-# Run Playwright E2E suite (Chromium & WebKit)
-NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost npx playwright test --config=packages/tests-e2e/playwright.config.ts --project=chromium --project=webkit
+git clone https://github.com/dipankar-mehata/3d-Printer-Web-Simulation.git
+cd 3d-Printer-Web-Simulation
+python3 -m http.server 8080
+# or: npx serve . -l 8080
 ```
+
+Then open:
+- **Full Simulator:** `http://localhost:8080/3d-printing-vlab/`
+- **Standalone Labs:** `http://localhost:8080/labs/01_FDM_Construction_and_Working/` (…through `14_SLS_Complex_Component_Supports/`)
+
+To run or deploy a single lab independently:
+```bash
+npx serve ./labs/01_FDM_Construction_and_Working -l 8080
+```
+
+---
+
+## Free Static Deployment ($0/month)
+
+- **GitHub Pages:** Settings → Pages → Deploy from branch `main` / `/ (root)`. (`.nojekyll` is already included.)
+- **Cloudflare Pages / Netlify:** Deploy the repository root (or any single `labs/<lab-folder>` or `3d-printing-vlab/`) with **no build command**. `3d-printing-vlab/_headers` includes recommended security & cross-origin headers.
+
+---
+
+## Security & Privacy
+
+- **100% Local Execution:** Uploaded `.stl`, `.obj`, `.3mf`, `.glb`, and `.gcode` files never leave the user's browser—there are no API calls, telemetry beacons, or backend servers.
+- **Permissive Dependencies Only:** Only **MIT-licensed** pure JavaScript dependencies (`Three.js` and `fflate`) are vendored. Zero copyleft (`GPL`/`AGPL`) libraries and no `JSZip`.
+- See [SECURITY.md](./SECURITY.md) for full details and vulnerability reporting instructions.
 
 ---
 
 ## License
 
-This project is licensed under the **MIT License** — see the [LICENSE](./LICENSE) file for details.
+Released under the [MIT License](./LICENSE).  
+Copyright (c) 2026 Dipankar Mehata.  
+Third-party library attributions are documented in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).

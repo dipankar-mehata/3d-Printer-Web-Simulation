@@ -1,4 +1,4 @@
-name: CI — License Audit, Build, Unit & E2E Verification
+name: CI
 
 on:
   push:
@@ -6,43 +6,83 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
-          node-version: 22
-          cache: npm
+          node-version: "22"
 
-      - name: Install Rust toolchain & wasm32 target
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
+      - name: Enforce pure HTML/CSS/JS source lock
+        run: |
+          bad=$(find 3d-printing-vlab labs -type f \( -name "*.ts" -o -name "*.tsx" -o -name "*.jsx" -o -name "*.rs" -o -name "*.cpp" -o -name "*.c" -o -name "*.py" -o -name "*.java" -o -name "*.scss" -o -name "*.vue" -o -name "*.svelte" \))
+          if [ -n "$bad" ]; then
+            echo "Forbidden source files detected:"
+            echo "$bad"
+            exit 1
+          fi
 
-      - name: Install wasm-bindgen-cli
-        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - name: Strict ES module syntax, isolation, and license hygiene check
+        run: |
+          node -e '
+          const fs = require("fs");
+          const path = require("path");
+          const { execFileSync } = require("child_process");
+          let checked = 0, errors = 0, escapes = 0, badDeps = 0;
 
-      - name: Install npm workspace dependencies
-        run: npm ci
+          const scan = (rootDir, isLab) => {
+            const walk = (dir) => {
+              for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+                const p = path.join(dir, e.name);
+                if (e.isDirectory()) { if (e.name !== "vendor") walk(p); }
+                else if (/\.(html|css|js)$/.test(e.name)) {
+                  const code = fs.readFileSync(p, "utf8");
+                  if (/JSZip/i.test(code)) { console.error("BANNED_DEP", p); badDeps++; }
+                  if (isLab) {
+                    const re = /(?:from|src=|href=)\s*["\x27](\.\.?\/[^"\x27]+)["\x27]/g;
+                    let m;
+                    while ((m = re.exec(code))) {
+                      const resolved = path.resolve(path.dirname(p), m[1]);
+                      if (!resolved.startsWith(rootDir + path.sep)) {
+                        console.error("LAB_ESCAPE", p, m[1]); escapes++;
+                      }
+                    }
+                  }
+                  if (e.name.endsWith(".js")) {
+                    checked++;
+                    const args = e.name === "lab-config.js" ? ["--check", p] : ["--input-type=module", "--check"];
+                    try {
+                      execFileSync("node", args, e.name === "lab-config.js" ? { stdio: "pipe" } : { input: code, stdio: "pipe" });
+                    } catch (err) {
+                      console.error("SYNTAX_ERROR", p, err.stderr?.toString() || err.message);
+                      errors++;
+                    }
+                  }
+                }
+              }
+            };
+            walk(rootDir);
+          };
 
-      - name: Run strict permissive license audit (NO AGPL/GPL/JSZip)
-        run: npm run license:check
+          scan(path.resolve("3d-printing-vlab"), false);
+          const labsDir = path.resolve("labs");
+          const dirs = fs.readdirSync(labsDir).filter((n) => fs.statSync(path.join(labsDir, n)).isDirectory()).sort();
+          if (dirs.length !== 14) { console.error("Expected 14 labs, got", dirs.length); process.exit(1); }
+          for (const d of dirs) {
+            const full = path.join(labsDir, d);
+            const rigs = fs.readdirSync(path.join(full, "js/engine/rigs")).filter((n) => n.endsWith(".js"));
+            if (rigs.length !== 1) { console.error("RIG_ISOLATION_FAIL", d, rigs); process.exit(1); }
+            scan(full, true);
+          }
 
-      - name: Build Rust/WASM slicer crate
-        run: npm run build:wasm
-
-      - name: Run Rust unit tests
-        working-directory: crates/slicer-wasm
-        run: cargo test
-
-      - name: Typecheck and unit test all JS/TS workspaces
-        run: npm run typecheck && npm test
-
-      - name: Build production bundle & verify Cloudflare Pages limits (<25 MiB + COOP/COEP)
-        run: npm run build && npm run verify:cloudflare
-
-      - name: Install Playwright browsers & run E2E suite
-        run: npx playwright install --with-deps chromium firefox webkit && npm run test:e2e
+          console.log({ labs: dirs.length, checked, errors, escapes, badDeps });
+          if (errors > 0 || escapes > 0 || badDeps > 0) process.exit(1);
+          '

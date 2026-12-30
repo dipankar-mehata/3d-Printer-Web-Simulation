@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Lab 10 — SLA Machine Component (Supports)</title>
+    <link rel="stylesheet" href="./css/tokens.css" />
+    <link rel="stylesheet" href="./css/base.css" />
+    <link rel="stylesheet" href="./css/layout.css" />
+    <link rel="stylesheet" href="./css/components.css" />
+    <link rel="stylesheet" href="./css/finish.css" />
+    <link rel="stylesheet" href="./css/lab-lock.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "./js/vendor/three/three.module.js",
+          "three/addons/": "./js/vendor/three/addons/"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <header class="app-header" id="app-header">
+        <div class="header-group">
+          <span class="brand-title" id="brand-title">3D Printing Virtual Lab</span>
+          <label class="header-process-wrap" id="process-select-wrap">
+            <span>Printer</span>
+            <select id="process-select" data-testid="process-select" class="select-input" aria-label="3D Printer Process"><option value="sla">SLA (UV Resin)</option></select>
+          </label>
+        </div>
+
+        <div class="header-steps" aria-label="Workflow steps">
+          <span id="step-prepare" class="step-pill active">1. Prepare</span>
+          <span id="step-print" class="step-pill">2. Print</span>
+          <span id="step-finish" class="step-pill">3. Finish</span>
+        </div>
+
+        <div class="header-group">
+          <button type="button" id="btn-telemetry" class="btn" title="Open Telemetry">Telemetry</button>
+          <button type="button" id="btn-tutorial" class="btn" data-testid="tutorial-btn">Tutorial</button>
+          <button type="button" id="btn-theme" class="btn" data-testid="theme-toggle" aria-label="Toggle Light/Dark Theme">Dark</button>
+        </div>
+      </header>
+
+      <main class="workspace-main">
+        <div id="dual-stage" class="dual-stage layout-model-max">
+          <!-- Viewport A: 3D Model & Slicer Studio -->
+          <section id="model-pane" data-testid="model-pane" class="viewport-pane">
+            <div class="pane-header pip-drag-handle">
+              <div class="pane-title-group">
+                <span class="pane-title">3D Model &amp; Slicer Studio</span>
+                <span id="model-subtitle" class="pane-subtitle mono tabular-nums">Preparing...</span>
+              </div>
+              <div class="pane-actions">
+                <button type="button" id="btn-toggle-model-controls" class="btn" style="height:26px;padding:0 7px;">Hide</button>
+                <button type="button" id="btn-max-model" class="icon-btn" title="Maximize / Restore Model Studio">⤢</button>
+              </div>
+            </div>
+            <div id="model-pane-body" class="pane-body">
+              <aside id="model-controls-sidebar" class="pane-controls-sidebar"></aside>
+              <div id="model-canvas-stage" class="canvas-stage">
+                <div id="model-progress-wrap" class="hidden" style="position:absolute;top:0;left:0;right:0;z-index:20;">
+                  <div class="progress-track"><div id="model-progress-fill" class="progress-fill" style="width:0%"></div></div>
+                </div>
+                <div id="model-notice-banner" class="banner banner-warning hidden"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Viewport B: 3D Printer Simulation & Finish Inspection -->
+          <section id="printer-pane" data-testid="printer-pane" class="viewport-pane">
+            <div class="pane-header pip-drag-handle">
+              <div class="pane-title-group">
+                <span id="printer-pane-title" class="pane-title">FDM (Filament)</span>
+                <span id="printer-subtitle" class="pane-subtitle mono tabular-nums">Tap any part to inspect</span>
+              </div>
+              <div id="printer-header-actions" class="pane-actions">
+                <button type="button" id="btn-max-printer" class="icon-btn" title="Maximize / Restore 3D Printer">⤢</button>
+                <button type="button" id="btn-restore-split" class="btn" style="height:26px;padding:0 7px;">Split</button>
+              </div>
+            </div>
+            <div id="printer-canvas-stage" class="canvas-stage">
+              <div id="printer-alert-banner" class="banner hidden"></div>
+              <div id="paper-success-banner" class="banner banner-success hidden">Success — Bed Level &amp; Paper Gap Calibrated!</div>
+              <div id="post-print-bar" class="post-print-bar hidden"></div>
+            </div>
+            <div id="printer-dock" class="printer-dock"></div>
+          </section>
+        </div>
+      </main>
+
+      <!-- End Result Analysis Card (Docked or Freely Floating) -->
+      <aside id="analysis-card" class="analysis-card hidden" aria-label="End Result Analysis"></aside>
+
+      <!-- Right Collapsible Telemetry Drawer -->
+      <aside id="right-drawer" class="side-drawer hidden" aria-label="Telemetry Drawer">
+        <div class="side-drawer-header">
+          <span style="font-size:12px;font-weight:700;">Live Telemetry</span>
+          <button type="button" id="btn-close-drawer" class="icon-btn" aria-label="Close Drawer">×</button>
+        </div>
+        <div class="side-drawer-body">
+          <div id="drawer-telemetry-body" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </div>
+      </aside>
+    </div>
+
+    <script src="./js/lab-config.js"></script>
+    <script type="module" src="./js/main.js"></script>
+  </body>
+</html>

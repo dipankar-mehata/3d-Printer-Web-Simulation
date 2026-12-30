@@ -1,0 +1,45 @@
+========================================================================
+3D PRINTING VIRTUAL LAB — PURE HTML5 / CSS3 / VANILLA JS ARCHITECTURE
+========================================================================
+
+ZERO-BUILD STATIC EXECUTION ($0/MONTH)
+- Pure source languages ONLY: HTML5 (.html), CSS3 (.css), ES6+ JavaScript (.js).
+- Zero TypeScript, React, JSX, Tailwind, Rust, C++, Python, or bundler required.
+- Vendored MIT pure-JS libraries under js/vendor/three/ loaded via native
+  <script type="importmap"> (Three.js ESM + OrbitControls, TransformControls,
+  STLLoader, OBJLoader, 3MFLoader with fflate.module.js, GLTFLoader).
+
+SINGLE-PASS SLICING & FORMULAS (js/workers/slicer.worker.js)
+1. Layer Count & Slice Heights:
+     N_layers = max(1, ceil((zMax - zMin) / h))
+     z_k = (k + 0.5) * h   for k = 0 .. N_layers - 1
+
+2. Stadium Bead Extrusion Area & Filament Delta E:
+     A_bead = (w - h) * h + pi * (h / 2)^2
+     dE = (A_bead * L) / (pi * (d_f / 2)^2)   (d_f = 1.75 mm)
+
+3. Rotated Infill Spacing (rho = infillDensityPercent / 100):
+     0%        : empty shell (zero infill segments)
+     100%      : merged collinear scanline runs alternating +90° (s = w)
+     Grid      : s_grid = max(1.05 * w, 2 * w / rho)
+     Honeycomb : apothem a = max(1.05 * w, w / (1 - sqrt(1 - rho)))
+                 cellR   = 2 * a / sqrt(3)
+     Gyroid    : wavelength = max(2.2 * w, pi * w / rho)
+                 spacing    = max(1.05 * w, wavelength * 0.5)
+
+4. Hard Printing Boundaries (mm):
+     FDM : [0..220] x [0..220] x [0..250]
+     SLS : [0..200] x [0..200] x [0..220]
+     SLA : [0..192] x [0..120] x [0..200]
+
+5. Thermal ODE (Decoupled from fan speed — runs continuously at 0% fan):
+     dT/dt = (P_PID(T_target - T) - (h_nat + h_fan * f_fan) * (T - T_amb)) / C_th
+
+6. Real-Life Engineering Analysis (js/analysis/analysis-engine.js):
+     sigma_eff = sigma_mat * f_infill(rho, pattern) * f_anisotropy * f_integrity
+     Ra = f(layerHeight, process, overheat, heatBuildup, postProcessState)
+
+7. Direct-URL Step-Locked Labs (?lab=lab-01 .. ?lab=lab-14):
+     Optional params: embed=1, theme=light|dark, lock=1|0
+     Emitted iframe postMessage events: LAB_READY, LAB_STEP_CHANGED, LAB_COMPLETED
+     Zero lab selector dropdown menu anywhere in the UI.
