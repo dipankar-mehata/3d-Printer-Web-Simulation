@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>3D Printing Virtual Lab — FDM · SLA · SLS</title>
+    <style>
+      :root {
+        --bg: #f6f6f8;
+        --surface: #ffffff;
+        --border: #e4e4e7;
+        --text: #111113;
+        --muted: #52525b;
+        --accent: #111113;
+        --accent-fg: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0e0f12;
+          --surface: #16181d;
+          --border: #2c303a;
+          --text: #f4f4f6;
+          --muted: #a1a1aa;
+          --accent: #f4f4f6;
+          --accent-fg: #111113;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.5;
+      }
+      main {
+        max-width: 1040px;
+        margin: 0 auto;
+        padding: 40px 20px 64px;
+      }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding-bottom: 24px;
+        border-bottom: 1px solid var(--border);
+        margin-bottom: 28px;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 26px;
+        letter-spacing: -0.02em;
+      }
+      p.sub {
+        margin: 0;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .cta {
+        display: inline-block;
+        padding: 11px 18px;
+        border-radius: 10px;
+        background: var(--accent);
+        color: var(--accent-fg);
+        text-decoration: none;
+        font-weight: 600;
+        font-size: 14px;
+      }
+      .cta:hover { opacity: 0.9; }
+      h2 {
+        font-size: 15px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+        margin: 28px 0 12px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+        gap: 12px;
+      }
+      .card {
+        display: block;
+        padding: 14px 16px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        text-decoration: none;
+        color: var(--text);
+        transition: border-color 0.15s ease, transform 0.15s ease;
+      }
+      .card:hover {
+        border-color: var(--text);
+        transform: translateY(-1px);
+      }
+      .tag {
+        display: inline-block;
+        font-size: 11px;
+        font-weight: 700;
+        color: var(--muted);
+        margin-bottom: 4px;
+      }
+      .title {
+        font-weight: 600;
+        font-size: 14px;
+      }
+      footer {
+        margin-top: 40px;
+        padding-top: 16px;
+        border-top: 1px solid var(--border);
+        font-size: 13px;
+        color: var(--muted);
+        display: flex;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      footer a { color: var(--text); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <h1>3D Printing Virtual Lab</h1>
+          <p class="sub">100% client-side pure HTML5, CSS3 &amp; Vanilla JavaScript simulator (FDM · SLA · SLS)</p>
+        </div>
+        <a class="cta" href="./3d-printing-vlab/">Open Full Simulator →</a>
+      </header>
+
+      <h2>FDM Virtual Labs (01–08)</h2>
+      <div class="grid">
+        <a class="card" href="./labs/01_FDM_Construction_and_Working/"><div class="tag">LAB 01 · FDM</div><div class="title">Construction &amp; Working</div></a>
+        <a class="card" href="./labs/02_FDM_Primitive_Component/"><div class="tag">LAB 02 · FDM</div><div class="title">Primitive Component</div></a>
+        <a class="card" href="./labs/03_FDM_Machine_Component_Supports/"><div class="tag">LAB 03 · FDM</div><div class="title">Machine Component (Supports)</div></a>
+        <a class="card" href="./labs/04_FDM_Complex_Component_Supports/"><div class="tag">LAB 04 · FDM</div><div class="title">Complex Component (Supports)</div></a>
+        <a class="card" href="./labs/05_FDM_Layer_Height_and_Speed/"><div class="tag">LAB 05 · FDM</div><div class="title">Layer Height &amp; Print Speed</div></a>
+        <a class="card" href="./labs/06_FDM_Infill_Patterns_and_Density/"><div class="tag">LAB 06 · FDM</div><div class="title">Infill Patterns &amp; Density</div></a>
+        <a class="card" href="./labs/07_FDM_Angles_and_Self_Supporting_Designs/"><div class="tag">LAB 07 · FDM</div><div class="title">Angles &amp; Self-Supporting Designs</div></a>
+        <a class="card" href="./labs/08_FDM_Support_Configurations/"><div class="tag">LAB 08 · FDM</div><div class="title">Support Configurations</div></a>
+      </div>
+
+      <h2>SLA Virtual Labs (09–11)</h2>
+      <div class="grid">
+        <a class="card" href="./labs/09_SLA_Construction_and_Working/"><div class="tag">LAB 09 · SLA</div><div class="title">Construction &amp; Working</div></a>
+        <a class="card" href="./labs/10_SLA_Machine_Component_Supports/"><div class="tag">LAB 10 · SLA</div><div class="title">Machine Component (Supports)</div></a>
+        <a class="card" href="./labs/11_SLA_Complex_Component_Supports/"><div class="tag">LAB 11 · SLA</div><div class="title">Complex Component (Supports)</div></a>
+      </div>
+
+      <h2>SLS Virtual Labs (12–14)</h2>
+      <div class="grid">
+        <a class="card" href="./labs/12_SLS_Construction_and_Working/"><div class="tag">LAB 12 · SLS</div><div class="title">Construction &amp; Working</div></a>
+        <a class="card" href="./labs/13_SLS_Machine_Component_Supports/"><div class="tag">LAB 13 · SLS</div><div class="title">Machine Component (Supports)</div></a>
+        <a class="card" href="./labs/14_SLS_Complex_Component_Supports/"><div class="tag">LAB 14 · SLS</div><div class="title">Complex Component (Supports)</div></a>
+      </div>
+
+      <footer>
+        <span>MIT License · Zero server cost</span>
+        <a href="https://github.com/dipankar-mehata/3d-Printer-Web-Simulation">GitHub Repository</a>
+      </footer>
+    </main>
+  </body>
+</html>
